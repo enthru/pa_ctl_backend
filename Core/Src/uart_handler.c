@@ -418,7 +418,20 @@ static void process_state(const char *json) {
         }
     }
 
-    if (extract_json_value(json, "band", value, sizeof(value))) {
+    // Never hot-switch the LPF under power. The frontend re-sends "band" in every state
+    // packet (e.g. when toggling ptt), so an unchanged band passes; only an actual change
+    // is ignored while keyed (ptt covers the pre-relay autoband search too). Telemetry
+    // keeps reporting the real band, so the UI resyncs.
+    char new_band[sizeof(current_band)] = {0};
+    bool band_req = extract_json_value(json, "band", value, sizeof(value));
+    if (band_req) {
+        memcpy(new_band, value, sizeof(new_band) - 1);   // [4] stays 0; strcmp stops at value's own NUL
+        if (ptt && strcmp(new_band, current_band) != 0) {
+            band_req = false;
+        }
+    }
+
+    if (band_req) {
         // The 50 kHz ISR only reads current_band_id (a single, atomically-written word)
         // and the coefficient cache published by process_data_on_band_change(); it never
         // reads the current_band string. current_band_id is assigned only after the

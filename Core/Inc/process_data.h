@@ -14,6 +14,10 @@ void process_data_on_band_change(void);
 // Call after calibration changes (acs_sens, band coefficients); also calls on_band_change
 void process_data_on_config_change(void);
 
+// Restart the key-up (relay-close) delay — call after autoband switched the LPF, before
+// clearing getfreq_flag, so the LPF relays settle before RF is applied
+void process_data_restart_keyup_delay(void);
+
 // Compute SWR from current power values — call at telemetry rate, not in ISR
 float process_data_get_swr(void);
 

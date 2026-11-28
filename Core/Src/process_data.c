@@ -163,7 +163,8 @@ static uint8_t cnt_effhigh = 0;
 #define COEFF_MAX_PCT   90.0f    // efficiency above this is physically impossible -> under-read
 
 static bool delay_active = false;
-static uint32_t delay_start = 0;
+// volatile: also written from the main loop by process_data_restart_keyup_delay().
+static volatile uint32_t delay_start = 0;
 static bool pwr_ctl_active = false;
 
 __attribute__((always_inline))
@@ -194,6 +195,16 @@ static inline float clamp_swr(float s) {
     if (s < 1.0f)   return 1.0f;
     if (s > 99.99f)  return 99.99f;
     return s;
+}
+
+// Restart the 30 ms key-up delay from "now". Called by the main loop right after autoband
+// switched the LPF to a different band, BEFORE it clears getfreq_flag: the relay gate in
+// process_data() then waits a full delay for the LPF relays to settle instead of closing
+// within one 20 us tick of the BCD lines changing (the original delay was counted from the
+// PTT edge and had long expired by the time the band locked). A single aligned 32-bit
+// store, so no IRQ gate is needed.
+void process_data_restart_keyup_delay(void) {
+    delay_start = HAL_GetTick();
 }
 
 float process_data_get_swr(void) {

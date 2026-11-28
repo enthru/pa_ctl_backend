@@ -105,6 +105,15 @@ ds18b20_t ds18_w;
 static uint8_t plate_zero_count = 0;
 static uint8_t water_zero_count = 0;
 
+// DS18B20 liveness. plate_temp / water_temp only change on a good read, so a dead,
+// disconnected or CRC-failing sensor would otherwise freeze the last value: the
+// over-temperature checks in process_data() would compare against a stale number and
+// auto-PWM would stay at its last duty. A sensor delivers a reading every ~4 s (TIM4
+// 0.5 Hz flag, request + read on alternate ticks), so 15 s = ~3 missed readings.
+#define TEMP_STALE_MS 15000u
+static uint32_t plate_ok_tick = 0;
+static uint32_t water_ok_tick = 0;
+
 volatile uint8_t tim4_flag = 0;
 volatile uint8_t telemetry_flag = 0;
 
@@ -286,6 +295,9 @@ int main(void)
   // MCU resets into a safe state (enabled=false, PTT off). Flash_SaveAll() widens the
   // window for the duration of a sector erase (see flash_storage.c).
   MX_IWDG_Init();
+
+  // Liveness grace starts here: both sensors have just been told to convert.
+  plate_ok_tick = water_ok_tick = HAL_GetTick();
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -318,8 +330,15 @@ int main(void)
 	              if (autoband) {
 	                  // Known-valid band: select it and drive the LPF BCD lines, then
 	                  // release the relay gate.
+	                  Band_t prev_band = current_band_id;
 	                  set_band_from_frequency(freq);
 	                  set_band_gpio(current_band);
+	                  // LPF actually switched: restart the key-up delay so the relay
+	                  // closes only after the filter relays have settled. Must precede
+	                  // clearing getfreq_flag below (both volatile -> ordered).
+	                  if (current_band_id != prev_band) {
+	                      process_data_restart_keyup_delay();
+	                  }
 	              } else {
 	                  const char *band = get_band_from_frequency(freq);
 	                  if (strcmp(band, current_band) != 0) {
@@ -364,6 +383,7 @@ int main(void)
 
 	                    if (confirm_temp(new_temp, &plate_zero_count)) {
 	                        plate_temp = new_temp;
+	                        plate_ok_tick = HAL_GetTick();
 
 	                        if (auto_pwm_pump) {
 	                            pwm_pump = calculate_pwm_percentage(plate_temp,
@@ -405,6 +425,7 @@ int main(void)
 
 	                    if (confirm_temp(new_temp, &water_zero_count)) {
 	                        water_temp = new_temp;
+	                        water_ok_tick = HAL_GetTick();
 	                    }
 	                }
 
@@ -413,6 +434,26 @@ int main(void)
 	            }
 	        }
 	    }
+	  // ===== Temperature sensor liveness =====
+	  {
+	      uint32_t now = HAL_GetTick();
+	      bool plate_stale = (now - plate_ok_tick) > TEMP_STALE_MS;
+	      bool water_stale = (now - water_ok_tick) > TEMP_STALE_MS;
+	      if (plate_stale || water_stale) {
+	          // Temperature unknown -> fail safe: full cooling. Auto-PWM recomputes from
+	          // the next good plate reading once the sensor is back.
+	          if (auto_pwm_pump && pwm_pump != 100) { pwm_pump = 100; PWM_SetPumpDuty(100); }
+	          if (auto_pwm_fan && pwm_cooler != 100) { pwm_cooler = 100; PWM_SetFanDuty(100); }
+	          // Same gating as the other protections (off during calibration). !alarm so
+	          // another reason is not overwritten; if the sensor is still dead after a
+	          // reset, this re-trips on the next iteration.
+	          if (protection_enabled && startup_complete && !alarm) {
+	              trigger_alarm();
+	              strcpy(alert_reason, plate_stale ? "plate_sensor" : "water_sensor");
+	          }
+	      }
+	  }
+
 	  if (uart_data_ready) {
 	      uart_data_ready = false;
 	      process_received_data();
