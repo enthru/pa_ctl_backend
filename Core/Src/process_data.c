@@ -169,11 +169,11 @@ static bool fwd_above = false;  // edge detection for forward_power > 100W
 // operation never approaches them.
 #define KEYUP_BLANK_COUNT 2500   // 2500 * 20us = 50ms
 static uint32_t keyup_blank = 0;
-// no_output gets its own, much longer confirmation (see NOOUT_CONFIRM_COUNT) -> 16-bit.
+// Checks that compare current against RF power use the long CUR_LAG_CONFIRM_COUNT -> 16-bit.
 static uint16_t cnt_noout  = 0;
-static uint8_t cnt_curlow  = 0;
+static uint16_t cnt_curlow = 0;
 static uint8_t cnt_voltlow = 0;
-static uint8_t cnt_effhigh = 0;
+static uint16_t cnt_effhigh = 0;
 
 #define NOOUT_FWD_MAX    5.0f    // "no output": forward power below this (W) ...
 #define NOOUT_CUR_MIN    2.0f    // ... while DC current exceeds this (A)          -> fault
@@ -181,13 +181,28 @@ static uint8_t cnt_effhigh = 0;
 #define TX_VOLT_MIN     30.0f    // transmitting but supply reads below this (V)   -> V sensor / rail
 #define COEFF_MAX_PCT   90.0f    // efficiency above this is physically impossible -> under-read
 
-// no_output must hold for 200 ms (10000 * 20 us), not SENSOR_TRIGGER_COUNT. The ACS current
-// sensor responds much slower than the FWD coupler: whenever RF stops while PTT is still held
-// (the exciter drops its carrier a few ms before releasing PTT, SSB/CW pauses) forward power is
-// ~0 at once while the current reading is still decaying from tens of amps -> false no_output
-// at every PTT release. A real no-output fault (bias runaway, dead FWD detector, shorted device)
-// is persistent, and a dangerous current is cut by the max_current check in 60 us anyway.
-#define NOOUT_CONFIRM_COUNT  10000u
+// Checks that compare the DC current against RF power (no_output, cur_sensor, eff_high) must
+// hold for 300 ms (15000 * 20 us), not SENSOR_TRIGGER_COUNT. The ACS current sensor responds
+// with different dynamics than the FWD/REV coupler detectors, so whenever RF stops while PTT is
+// still held (the exciter drops its carrier a few ms before releasing PTT, SSB/CW pauses) the
+// two disagree for a few ms: power ~0 while current is still decaying -> false no_output, and
+// during the decay itself the current reading can fall faster than the forward-power reading
+// -> apparent efficiency > 90 % -> false eff_high on efficient bands. Both were seen at every
+// PTT release on real hardware (not at key-up). The faults these
+// target (bias runaway, dead FWD detector, shorted device, dead/under-reading current sensor)
+// are persistent; a dangerous current is still cut by max_current in 60 us.
+#define CUR_LAG_CONFIRM_COUNT  15000u
+
+#define CHECK_CUR_LAG(cond, counter, reason)         \
+    if (cond) {                                      \
+        if (++(counter) >= CUR_LAG_CONFIRM_COUNT) {  \
+            (counter) = 0;                           \
+            trigger_alarm();                         \
+            strcpy(alert_reason, (reason));          \
+        }                                            \
+    } else {                                         \
+        (counter) = 0;                               \
+    }
 
 static bool delay_active = false;
 // volatile: also written from the main loop by process_data_restart_keyup_delay().
@@ -356,11 +371,11 @@ void process_data(void) {
                 // also carries the wave bouncing between antenna and PA output, so under a
                 // mismatch fwd/P_dc can exceed the limit with healthy sensors. Matched load:
                 // rev ~ 0, identical to coeff. Multiply instead of divide (psu_power > 1).
-                CHECK_SENSOR(current < LOAD_CUR_MIN,  cnt_curlow,  "cur_sensor")
+                CHECK_CUR_LAG(current < LOAD_CUR_MIN, cnt_curlow,  "cur_sensor")
                 CHECK_SENSOR(voltage < TX_VOLT_MIN,   cnt_voltlow, "volt_sensor")
-                CHECK_SENSOR(psu_power > 1.0f &&
-                             (forward_power - reverse_power) * 100.0f > COEFF_MAX_PCT * psu_power,
-                             cnt_effhigh, "eff_high")
+                CHECK_CUR_LAG(psu_power > 1.0f &&
+                              (forward_power - reverse_power) * 100.0f > COEFF_MAX_PCT * psu_power,
+                              cnt_effhigh, "eff_high")
             }
         } else {
             fwd_above = false;
@@ -378,15 +393,8 @@ void process_data(void) {
                 keyup_blank--;
                 cnt_noout = 0;
             } else {
-                if (forward_power < NOOUT_FWD_MAX && current > NOOUT_CUR_MIN) {
-                    if (++cnt_noout >= NOOUT_CONFIRM_COUNT) {
-                        cnt_noout = 0;
-                        trigger_alarm();
-                        strcpy(alert_reason, "no_output");
-                    }
-                } else {
-                    cnt_noout = 0;
-                }
+                CHECK_CUR_LAG(forward_power < NOOUT_FWD_MAX && current > NOOUT_CUR_MIN,
+                              cnt_noout, "no_output")
             }
         } else {
             cnt_noout = 0;
