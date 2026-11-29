@@ -11,8 +11,11 @@ uint32_t alarm_time = 0;
 // are volatile: the ISR sets them (alarm/ptt/getfreq_flag) or the main loop sets them
 // for the ISR (force_ptt/enabled/protection_enabled), and the main loop polls getfreq_flag
 // and ptt inside while(1). Without volatile an optimizing build (-O2) could cache these in
-// a register and miss the cross-context update. last_ptt is touched only inside the ISR,
-// so it stays plain.
+// a register and miss the cross-context update. last_ptt is written mostly by the ISR, but
+// also from the main loop via trigger_alarm() -> disable_ptt() (wrong_band, temperature
+// sensor alarms). It stays plain: the main loop never polls it, so no stale cached value can
+// be acted on, and a write racing the ISR only produces a harmless extra PTT edge (enabled
+// and alarm are updated right after, and the next ISR tick drops PTT).
 volatile bool alarm = false;
 volatile bool enabled = false;
 volatile bool ptt = false;

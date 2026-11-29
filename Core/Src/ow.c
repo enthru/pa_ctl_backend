@@ -32,8 +32,11 @@
 /** Private Function prototype **/
 /*************************************************************************************************/
 
-/* Start OneWire communication */
+/* Prepare OneWire communication (checks + timer setup, timer not yet running) */
 ow_err_t  ow_start(ow_t *handle);
+
+/* Enter the transfer state and start the bit timer */
+static void ow_run(ow_t *handle, ow_state_t state);
 
 /* Stop OneWire communication */
 void      ow_stop(ow_t *handle);
@@ -219,13 +222,12 @@ ow_err_t ow_update_rom_id(ow_t *handle)
         break;
     }
 
-    /* Set state to transfer for next operation */
-    handle->state = OW_STATE_XFER;
-
     /* Prepare buffer to read ROM command (1 byte command + 8 byte response) */
     handle->buf.data[0]   = OW_CMD_READ_ROM;
     handle->buf.write_len = 1;
     handle->buf.read_len  = 8;
+
+    ow_run(handle, OW_STATE_XFER);
 
   } while (0);
 
@@ -256,13 +258,14 @@ ow_err_t ow_update_rom_id(ow_t *handle)
     }
 
     /* Prepare for ROM search */
-    handle->state = OW_STATE_SEARCH;
     handle->buf.data[0] = OW_CMD_SEARCH_ROM;
     handle->rom_id_found = 0;
 
     /* Clear previous search and ROM ID data */
     memset(&handle->search, 0, sizeof(ow_search_t));
     memset(handle->rom_id, 0, sizeof(handle->rom_id));
+
+    ow_run(handle, OW_STATE_SEARCH);
 
   } while (0);
 
@@ -311,8 +314,6 @@ ow_err_t ow_xfer(ow_t *handle, uint8_t fn_cmd, const uint8_t *w_data, uint16_t w
     }
 
     /* Prepare transfer buffer */
-    handle->state = OW_STATE_XFER;
-
     /* Skip ROM for single device */
     handle->buf.data[0] = OW_CMD_SKIP_ROM;
 
@@ -335,6 +336,8 @@ ow_err_t ow_xfer(ow_t *handle, uint8_t fn_cmd, const uint8_t *w_data, uint16_t w
 
     /* Set expected read length */
     handle->buf.read_len  = r_len;
+
+    ow_run(handle, OW_STATE_XFER);
 
   } while (0);
 
@@ -392,8 +395,6 @@ ow_err_t ow_xfer_by_id(ow_t *handle, uint8_t rom_id, uint8_t fn_cmd, const uint8
     }
 
     /* Prepare transfer buffer */
-    handle->state = OW_STATE_XFER;
-
     /* Select device by ROM */
     handle->buf.data[0] = OW_CMD_MATCH_ROM;
     for (uint8_t idx = 0; idx < 8; idx++)
@@ -420,6 +421,8 @@ ow_err_t ow_xfer_by_id(ow_t *handle, uint8_t rom_id, uint8_t fn_cmd, const uint8
 
     /* Set expected read length */
     handle->buf.read_len  = r_len;
+
+    ow_run(handle, OW_STATE_XFER);
 
   } while (0);
 
@@ -519,14 +522,31 @@ ow_err_t ow_start(ow_t *handle)
     __HAL_TIM_CLEAR_IT(handle->config.tim_handle, 0xFFFFFFFFUL);
     memset(&handle->buf, 0, sizeof(ow_buf_t));
 
-    /* Configure timer for reset detection */
+    /* Configure timer for reset detection. It is started by ow_run() only after the caller
+       has filled the buffer and set the state. */
     __HAL_TIM_SET_COUNTER(handle->config.tim_handle, 0);
     ow_set_arr(handle, OW_TIM_RST_DET - 1);
-    HAL_TIM_Base_Start_IT(handle->config.tim_handle);
 
   } while (0);
 
   return ow_err;
+}
+
+/*************************************************************************************************/
+/**
+ * @brief Enter the transfer state, then start the bit timer.
+ * @details The state MUST be set before the timer runs: the first timer interrupt (OW_TIM_RST_DET
+ *          later) dispatches on it, and an ISR that still saw OW_STATE_IDLE would ow_stop() the
+ *          transfer — after which the caller's late "state = XFER" would leave the bus marked busy
+ *          forever with the timer stopped (sensor dead, and the main loop's band check, which
+ *          waits for !ds18b20_is_busy, would never run).
+ * @param[in] handle: Pointer to the 1-Wire handle.
+ * @param[in] state: OW_STATE_XFER or OW_STATE_SEARCH.
+ */
+static void ow_run(ow_t *handle, ow_state_t state)
+{
+  handle->state = state;
+  HAL_TIM_Base_Start_IT(handle->config.tim_handle);
 }
 
 /*************************************************************************************************/

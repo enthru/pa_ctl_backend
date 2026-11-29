@@ -175,7 +175,7 @@ typedef struct
 {
   ow_config_t               config;                /* Static configuration */
   ow_buf_t                  buf;                   /* Transfer buffer */
-  ow_state_t                state;                 /* Current state */
+  volatile ow_state_t       state;                 /* Current state (written by the timer ISR) */
   ow_err_t                  error;                 /* Last error */
   uint8_t                   rom_id_filter;         /* Filter of ROM ID */
   ow_id_t                   rom_id[OW_MAX_DEVICE]; /* List of ROM IDs */
