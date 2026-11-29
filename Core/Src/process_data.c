@@ -18,6 +18,14 @@ static float c_inv_acs_sens = 1.0f;
 // SWR > N  ⟺  rev/fwd > ((N-1)/(N+1))²  — avoids sqrtf in ISR
 static float swr_thresh_ratio_sq = 0.0f;
 
+// TX time-out timer, in ms (tx_timeout seconds, cached so the ISR does no multiply).
+// A single aligned 32-bit word, so the main-context store is atomic for the ISR.
+// Starts at the default so the timer is armed even before the first config publish.
+static volatile uint32_t c_tx_timeout_ms = (uint32_t)DEFAULT_TX_TIMEOUT * 1000u;
+// Tick of the current PTT rising edge. Only touched inside the ISR; always written on the
+// rising edge before it is read (last_ptt is false whenever PTT is not asserted).
+static uint32_t tx_start = 0;
+
 void process_data_on_band_change(void) {
     // Compute the new coefficient set into locals first, then publish it to the
     // ISR-visible cache atomically — otherwise the 50 kHz process_data() could read
@@ -44,11 +52,14 @@ void process_data_on_config_change(void) {
     float inv = (acs_sens != 0.0f) ? (1.0f / acs_sens) : 1.0f;
     float r = ((float)max_swr - 1.0f) / ((float)max_swr + 1.0f);
     float thr = r * r;
+    uint32_t tot = tx_timeout;
+    if (tot < TX_TIMEOUT_MIN || tot > TX_TIMEOUT_MAX) tot = DEFAULT_TX_TIMEOUT;
 
     uint32_t pm = __get_PRIMASK();
     __disable_irq();
     c_inv_acs_sens = inv;
     swr_thresh_ratio_sq = thr;
+    c_tx_timeout_ms = tot * 1000u;
     __set_PRIMASK(pm);
 
     process_data_on_band_change();
@@ -359,6 +370,7 @@ void process_data(void) {
 
     if ((PTT_IN_GPIO_Port->IDR & PTT_IN_Pin) || force_ptt) {
         if (enabled && !alarm && !flash_busy) {
+            uint32_t now = HAL_GetTick();
             ptt = true;
             if (!last_ptt) {
                 // Rising edge of PTT: request a frequency measurement BEFORE the relay
@@ -371,11 +383,20 @@ void process_data(void) {
                 ptt_edge_seq++;
                 getfreq_flag = protection_enabled;
                 delay_active = true;
-                delay_start = HAL_GetTick();
+                delay_start = now;
+                tx_start = now;
                 last_ptt = true;
             }
-            if (delay_active && !getfreq_flag) {
-                if (HAL_GetTick() - delay_start >= 30) {
+            // TX time-out timer: any PTT source (PTT_IN or force_ptt from the frontend),
+            // regardless of protection_enabled — a stuck key (hung/rebooted frontend with
+            // force_ptt latched, shorted footswitch) must not transmit forever. Counted
+            // from the PTT edge. Raises an alarm, so re-keying needs alarm reset + enable;
+            // the next PTT edge then starts a fresh timer.
+            if (now - tx_start >= c_tx_timeout_ms) {
+                trigger_alarm();
+                strcpy(alert_reason, "tx_timeout");
+            } else if (delay_active && !getfreq_flag) {
+                if (now - delay_start >= 30) {
                     delay_active = false;
                     coeff_blank = COEFF_BLANK_COUNT;
                     keyup_blank = KEYUP_BLANK_COUNT;

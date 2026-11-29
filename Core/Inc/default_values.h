@@ -18,6 +18,8 @@
 #define DEFAULT_BAND_VALUE              "20m"
 #define DEFAULT_MAX_INPUT_POWER			3
 #define DEFAULT_MIN_COEFF				50
+// TX timeout (time-out timer), seconds from PTT key-up. Always active, any PTT source.
+#define DEFAULT_TX_TIMEOUT              180
 #define DEFAULT_LOW_FWD_COEFF    		173.0000f
 #define DEFAULT_LOW_REV_COEFF    		173.0000f
 #define DEFAULT_LOW_IFWD_COEFF  		14.2850f
@@ -66,6 +68,8 @@
 #define MAX_MAX_INPUT_POWER             10
 #define MIN_MIN_COEFF 					30
 #define MAX_MIN_COEFF					90
+#define TX_TIMEOUT_MIN                  10
+#define TX_TIMEOUT_MAX                  1800
 
 #define LOW_FWD_COEFF_MIN 1.0
 #define LOW_FWD_COEFF_MAX 1000.0

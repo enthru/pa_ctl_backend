@@ -45,6 +45,15 @@
 #define CONFIG_CRC_LEN           116
 #define CONFIG_CRC_ADDR          (FLASH_SECTOR_ADDR + CONFIG_CRC_LEN)
 
+// Fields added after the CRC word. They get a second CRC (CRC2) over 0..CONFIG_CRC2_LEN,
+// which covers the original image, CRC1 and the new fields. CRC1 keeps its old meaning
+// (0..115), so an image written by this firmware still loads on older firmware, and an
+// older image (offsets >= 120 still erased, CRC2 == 0xFFFFFFFF) loads here through the
+// CRC1 path with the new fields at their defaults.
+#define TX_TIMEOUT_ADDR          (FLASH_SECTOR_ADDR + 120)
+#define CONFIG_CRC2_LEN          124
+#define CONFIG_CRC2_ADDR         (FLASH_SECTOR_ADDR + CONFIG_CRC2_LEN)
+
 #define MIN(a,b) (((a) < (b)) ? (a) : (b))
 
 // IWDG reload values (prescaler 128, ~4 ms/tick — must match MX_IWDG_Init in main.c):
@@ -199,6 +208,7 @@ static void Flash_SetDefaultValues(void) {
     max_input_power     = DEFAULT_MAX_INPUT_POWER;
     min_coeff           = DEFAULT_MIN_COEFF;
     autoband            = DEFAULT_AUTOBAND;
+    tx_timeout          = DEFAULT_TX_TIMEOUT;
 
     low_fwd_coeff   = DEFAULT_LOW_FWD_COEFF;
     low_rev_coeff   = DEFAULT_LOW_REV_COEFF;
@@ -281,6 +291,11 @@ void Flash_SaveAll(void) {
     uint32_t crc = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC_LEN);
     Flash_WriteU32(CONFIG_CRC_ADDR, crc);
 
+    // Fields past CRC1, then CRC2 over everything (CRC1 included), stored last.
+    Flash_WriteU32(TX_TIMEOUT_ADDR, tx_timeout);
+    uint32_t crc2 = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC2_LEN);
+    Flash_WriteU32(CONFIG_CRC2_ADDR, crc2);
+
     HAL_FLASH_Lock();
 
     iwdg_set_reload(IWDG_RELOAD_NORMAL);
@@ -298,14 +313,20 @@ void Flash_LoadAll(void) {
     // signature and keep the values (they get a CRC on the next save). Otherwise a mismatch
     // means corruption/bit-rot: fall back to safe defaults rather than run on bad
     // calibration (which would mis-scale power/SWR).
-    uint32_t stored_crc = *(__IO uint32_t *)CONFIG_CRC_ADDR;
-    if (stored_crc != 0xFFFFFFFFu) {
-        uint32_t calc_crc = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC_LEN);
-        if (calc_crc != stored_crc) {
-            Flash_SetDefaultValues();
-            Flash_SaveAll();
-            return;
-        }
+    // CRC2 present (image from this firmware) -> it covers everything, CRC1 included.
+    // CRC2 erased -> older image: fall back to the CRC1 check as before.
+    uint32_t stored_crc2 = *(__IO uint32_t *)CONFIG_CRC2_ADDR;
+    uint32_t stored_crc  = *(__IO uint32_t *)CONFIG_CRC_ADDR;
+    bool corrupt = false;
+    if (stored_crc2 != 0xFFFFFFFFu) {
+        corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC2_LEN) != stored_crc2;
+    } else if (stored_crc != 0xFFFFFFFFu) {
+        corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC_LEN) != stored_crc;
+    }
+    if (corrupt) {
+        Flash_SetDefaultValues();
+        Flash_SaveAll();
+        return;
     }
 
     max_swr              = Flash_ReadU8(MAX_SWR_ADDR, DEFAULT_MAX_SWR);
@@ -321,6 +342,11 @@ void Flash_LoadAll(void) {
     min_coeff            = Flash_ReadU8(MIN_COEFF, DEFAULT_MIN_COEFF);  // <-- было ReadFloat
 
     autoband             = Flash_ReadBool(AUTOBAND_ADDR, DEFAULT_AUTOBAND);
+
+    // Erased (older image) or out of range -> default. Never leave the TX timer unarmed.
+    uint32_t tot         = Flash_ReadU32(TX_TIMEOUT_ADDR, DEFAULT_TX_TIMEOUT);
+    tx_timeout           = (tot >= TX_TIMEOUT_MIN && tot <= TX_TIMEOUT_MAX)
+                           ? (uint16_t)tot : DEFAULT_TX_TIMEOUT;
 
     low_fwd_coeff        = Flash_ReadFloat(LOW_FWD_COEFF, DEFAULT_LOW_FWD_COEFF);
     low_rev_coeff        = Flash_ReadFloat(LOW_REV_COEFF, DEFAULT_LOW_REV_COEFF);

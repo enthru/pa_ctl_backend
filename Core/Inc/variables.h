@@ -64,6 +64,7 @@ extern uint8_t max_fan_speed_temp;
 extern uint8_t min_fan_speed_temp;
 extern uint8_t max_input_power;
 extern uint8_t min_coeff;
+extern uint16_t tx_timeout;
 extern bool autoband;
 extern char default_band[5];
 

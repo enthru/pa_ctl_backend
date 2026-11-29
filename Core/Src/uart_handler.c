@@ -167,8 +167,12 @@ static bool parse_bool(const char *str) {
     return (strstr(str, "true") != NULL);
 }
 
-static uint8_t parse_uint8(const char *str) {
-    return (uint8_t)atoi(str);
+// Integer settings are parsed into a wide signed type and range-clamped BEFORE narrowing
+// to the stored type. The old (uint8_t)atoi() narrowed first: "-1" became 255 and clamped
+// to the most permissive limit, "300" wrapped to 44. strtol saturates on overflow
+// (atoi is UB there); non-numeric input reads 0 and clamps to the minimum as before.
+static long parse_long(const char *str) {
+    return strtol(str, NULL, 10);
 }
 
 static bool extract_json_value(const char *json, const char *key, char *value, int value_size) {
@@ -212,7 +216,7 @@ static bool extract_json_value(const char *json, const char *key, char *value, i
 }
 
 // limits
-static uint8_t clamp_uint8(uint8_t value, uint8_t min_val, uint8_t max_val) {
+static long clamp_long(long value, long min_val, long max_val) {
     if (value < min_val) return min_val;
     if (value > max_val) return max_val;
     return value;
@@ -248,47 +252,51 @@ static void process_settings(const char *json) {
     }
 
     if (extract_json_value(json, "max_swr", value, sizeof(value))) {
-        max_swr = clamp_uint8(parse_uint8(value), MAX_SWR_MIN, MAX_SWR_MAX);
+        max_swr = (uint8_t)clamp_long(parse_long(value), MAX_SWR_MIN, MAX_SWR_MAX);
     }
 
     if (extract_json_value(json, "max_current", value, sizeof(value))) {
-        max_current = clamp_uint8(parse_uint8(value), MAX_CURRENT_MIN, MAX_CURRENT_MAX);
+        max_current = (uint8_t)clamp_long(parse_long(value), MAX_CURRENT_MIN, MAX_CURRENT_MAX);
     }
 
     if (extract_json_value(json, "max_voltage", value, sizeof(value))) {
-        max_voltage = clamp_uint8(parse_uint8(value), MAX_VOLTAGE_MIN, MAX_VOLTAGE_MAX);
+        max_voltage = (uint8_t)clamp_long(parse_long(value), MAX_VOLTAGE_MIN, MAX_VOLTAGE_MAX);
     }
 
     if (extract_json_value(json, "max_water_temp", value, sizeof(value))) {
-        max_water_temp = clamp_uint8(parse_uint8(value), MAX_WATER_TEMP_MIN, MAX_WATER_TEMP_MAX);
+        max_water_temp = (uint8_t)clamp_long(parse_long(value), MAX_WATER_TEMP_MIN, MAX_WATER_TEMP_MAX);
     }
 
     if (extract_json_value(json, "max_plate_temp", value, sizeof(value))) {
-        max_plate_temp = clamp_uint8(parse_uint8(value), MAX_PLATE_TEMP_MIN, MAX_PLATE_TEMP_MAX);
+        max_plate_temp = (uint8_t)clamp_long(parse_long(value), MAX_PLATE_TEMP_MIN, MAX_PLATE_TEMP_MAX);
     }
 
     if (extract_json_value(json, "max_pump_speed_temp", value, sizeof(value))) {
-        max_pump_speed_temp = clamp_uint8(parse_uint8(value), MAX_PUMP_SPEED_TEMP_MIN, MAX_PUMP_SPEED_TEMP_MAX);
+        max_pump_speed_temp = (uint8_t)clamp_long(parse_long(value), MAX_PUMP_SPEED_TEMP_MIN, MAX_PUMP_SPEED_TEMP_MAX);
     }
 
     if (extract_json_value(json, "min_pump_speed_temp", value, sizeof(value))) {
-        min_pump_speed_temp = clamp_uint8(parse_uint8(value), MIN_PUMP_SPEED_TEMP_MIN, MIN_PUMP_SPEED_TEMP_MAX);
+        min_pump_speed_temp = (uint8_t)clamp_long(parse_long(value), MIN_PUMP_SPEED_TEMP_MIN, MIN_PUMP_SPEED_TEMP_MAX);
     }
 
     if (extract_json_value(json, "max_fan_speed_temp", value, sizeof(value))) {
-        max_fan_speed_temp = clamp_uint8(parse_uint8(value), MAX_FAN_SPEED_TEMP_MIN, MAX_FAN_SPEED_TEMP_MAX);
+        max_fan_speed_temp = (uint8_t)clamp_long(parse_long(value), MAX_FAN_SPEED_TEMP_MIN, MAX_FAN_SPEED_TEMP_MAX);
     }
 
     if (extract_json_value(json, "min_fan_speed_temp", value, sizeof(value))) {
-        min_fan_speed_temp = clamp_uint8(parse_uint8(value), MIN_FAN_SPEED_TEMP_MIN, MIN_FAN_SPEED_TEMP_MAX);
+        min_fan_speed_temp = (uint8_t)clamp_long(parse_long(value), MIN_FAN_SPEED_TEMP_MIN, MIN_FAN_SPEED_TEMP_MAX);
     }
 
     if (extract_json_value(json, "max_input_power", value, sizeof(value))) {
-    	max_input_power = clamp_uint8(parse_uint8(value), MIN_MAX_INPUT_POWER, MAX_MAX_INPUT_POWER);
+    	max_input_power = (uint8_t)clamp_long(parse_long(value), MIN_MAX_INPUT_POWER, MAX_MAX_INPUT_POWER);
     }
 
     if (extract_json_value(json, "min_coeff", value, sizeof(value))) {
-    	min_coeff = clamp_uint8(parse_uint8(value), MIN_MIN_COEFF, MAX_MIN_COEFF);
+    	min_coeff = (uint8_t)clamp_long(parse_long(value), MIN_MIN_COEFF, MAX_MIN_COEFF);
+    }
+
+    if (extract_json_value(json, "tx_timeout", value, sizeof(value))) {
+        tx_timeout = (uint16_t)clamp_long(parse_long(value), TX_TIMEOUT_MIN, TX_TIMEOUT_MAX);
     }
 
     if (extract_json_value(json, "autoband", value, sizeof(value))) {
@@ -409,12 +417,12 @@ static void process_state(const char *json) {
     //receive pwm values only if autopwm disabled
     if (!auto_pwm_pump) {
         if (extract_json_value(json, "pwm_pump", value, sizeof(value))) {
-            pwm_pump = clamp_uint8(parse_uint8(value), PWM_PUMP_MIN, PWM_PUMP_MAX);
+            pwm_pump = (uint8_t)clamp_long(parse_long(value), PWM_PUMP_MIN, PWM_PUMP_MAX);
         }
     }
     if (!auto_pwm_fan) {
         if (extract_json_value(json, "pwm_cooler", value, sizeof(value))) {
-            pwm_cooler = clamp_uint8(parse_uint8(value), PWM_COOLER_MIN, PWM_COOLER_MAX);
+            pwm_cooler = (uint8_t)clamp_long(parse_long(value), PWM_COOLER_MIN, PWM_COOLER_MAX);
         }
     }
 
@@ -510,6 +518,7 @@ static void process_command(const char *json) {
                        "\"min_fan_speed_temp\":%d,"
             		   "\"max_input_power\":%d,"
             		   "\"min_coeff\":%d,"
+                       "\"tx_timeout\":%u,"
                        "\"autoband\":%s,"
                        "\"default_band\":\"%s\""
                        "}}\r\n",
@@ -524,6 +533,7 @@ static void process_command(const char *json) {
                        min_fan_speed_temp,
 					   max_input_power,
 					   min_coeff,
+                       (unsigned)tx_timeout,
                        autoband ? "true" : "false",
                        default_band);
               uart_send_response();

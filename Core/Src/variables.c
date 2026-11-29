@@ -63,6 +63,7 @@ uint8_t max_fan_speed_temp = DEFAULT_MAX_FAN_SPEED_TEMP;
 uint8_t min_fan_speed_temp = DEFAULT_MIN_FAN_SPEED_TEMP;
 uint8_t max_input_power = DEFAULT_MAX_INPUT_POWER;
 uint8_t min_coeff = DEFAULT_MIN_COEFF;
+uint16_t tx_timeout = DEFAULT_TX_TIMEOUT;   // seconds, TX_TIMEOUT_MIN..TX_TIMEOUT_MAX
 bool autoband = DEFAULT_AUTOBAND;
 char default_band[5] = DEFAULT_BAND_VALUE;
 
