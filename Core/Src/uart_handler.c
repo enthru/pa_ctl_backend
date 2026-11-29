@@ -606,6 +606,26 @@ static void process_command(const char *json) {
     }
 }
 
+static void dispatch_packet(const char *pkt)
+{
+    if (strncmp(pkt, "{\"command\"", 10) == 0) {
+        process_command(pkt);
+    }
+    else if (strncmp(pkt, "{\"settings\"", 11) == 0) {
+        process_settings(pkt);
+    }
+    else if (strncmp(pkt, "{\"state\"", 8) == 0) {
+        process_state(pkt);
+    }
+    else if (strncmp(pkt, "{\"calibration\"", 14) == 0) {
+        process_calibration(pkt);
+    }
+    else {
+        snprintf(uart_buffer, sizeof(uart_buffer), "{\"error\":\"unknown packet type\"}\r\n");
+        uart_send_response();
+    }
+}
+
 void process_received_data(void)
 {
     if (uart_rx_length < sizeof(uart_rx_buffer)) {
@@ -614,21 +634,25 @@ void process_received_data(void)
         uart_rx_buffer[sizeof(uart_rx_buffer) - 1] = '\0';
     }
 
-    if (strncmp(uart_rx_buffer, "{\"command\"", 10) == 0) {
-        process_command(uart_rx_buffer);
-    }
-    else if (strncmp(uart_rx_buffer, "{\"settings\"", 11) == 0) {
-        process_settings(uart_rx_buffer);
-    }
-    else if (strncmp(uart_rx_buffer, "{\"state\"", 8) == 0) {
-        process_state(uart_rx_buffer);
-    }
-    else if (strncmp(uart_rx_buffer, "{\"calibration\"", 14) == 0) {
-        process_calibration(uart_rx_buffer);
-    }
-    else {
-        snprintf(uart_buffer, sizeof(uart_buffer), "{\"error\":\"unknown packet type\"}\r\n");
-        uart_send_response();
+    // A frame is delimited by UART IDLE, not by newline, so packets the frontend sends
+    // back-to-back (e.g. state immediately followed by settings) arrive as ONE frame.
+    // Split it into lines and dispatch each JSON packet on its own — otherwise only the
+    // first packet was handled and the rest silently dropped. Each segment is
+    // NUL-terminated in place (RX DMA is stopped until uart_receive_start() below), so the
+    // per-packet strstr() key lookups cannot match keys of a following packet.
+    char *pkt = uart_rx_buffer;
+    while (*pkt) {
+        char *nl = strchr(pkt, '\n');
+        if (nl) *nl = '\0';
+
+        while (*pkt == ' ' || *pkt == '\r' || *pkt == '\t') pkt++;
+
+        if (*pkt) {
+            dispatch_packet(pkt);
+        }
+
+        if (!nl) break;
+        pkt = nl + 1;
     }
 
     // restart receive
