@@ -333,11 +333,16 @@ void process_data(void) {
                 //   cur_sensor  — real forward power but ~no DC current  -> ACS dead
                 //   volt_sensor — transmitting but supply reads dead      -> V sensor / rail
                 //   eff_high    — impossibly high efficiency              -> current/voltage under-read
-                // (eff_high needs psu_power > 1 for coeff to be non-zero; when it collapses,
-                //  cur/volt_sensor cover the same fault, so no extra guard is needed here.)
+                // eff_high uses NET power (fwd - rev), not coeff: only the power that passes
+                // the coupler is bounded by DC input (P_dc = heat + (fwd - rev)). fwd alone
+                // also carries the wave bouncing between antenna and PA output, so under a
+                // mismatch fwd/P_dc can exceed the limit with healthy sensors. Matched load:
+                // rev ~ 0, identical to coeff. Multiply instead of divide (psu_power > 1).
                 CHECK_SENSOR(current < LOAD_CUR_MIN,  cnt_curlow,  "cur_sensor")
                 CHECK_SENSOR(voltage < TX_VOLT_MIN,   cnt_voltlow, "volt_sensor")
-                CHECK_SENSOR(coeff   > COEFF_MAX_PCT, cnt_effhigh, "eff_high")
+                CHECK_SENSOR(psu_power > 1.0f &&
+                             (forward_power - reverse_power) * 100.0f > COEFF_MAX_PCT * psu_power,
+                             cnt_effhigh, "eff_high")
             }
         } else {
             fwd_above = false;
