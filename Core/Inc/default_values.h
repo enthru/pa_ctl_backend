@@ -97,6 +97,10 @@
 #define HIGH_IFWD_COEFF_MIN 1.0
 #define HIGH_IFWD_COEFF_MAX 1000.0
 
+// Per-band FWD / REV / input-FWD coefficients
+#define BAND_COEFF_MIN 1.0
+#define BAND_COEFF_MAX 1000.0
+
 #define VOLTAGE_COEFF_MIN 1.0
 #define VOLTAGE_COEFF_MAX 50.0
 #define CURRENT_COEFF_MIN 0.1

@@ -34,16 +34,12 @@ void process_data_on_band_change(void) {
     // Compute the new coefficient set into locals first, then publish it to the
     // ISR-visible cache atomically — otherwise the 50 kHz process_data() could read
     // a half-updated {fwd,rev,inp} triple and mis-scale power/SWR/coeff for one sample.
-    float f, r, i;
-    switch (current_band_id) {
-    case BAND_160M: case BAND_80M: case BAND_60M: case BAND_40M:
-        f = low_fwd_coeff;  r = low_rev_coeff;  i = low_ifwd_coeff;  break;
-    case BAND_30M: case BAND_20M: case BAND_17M: case BAND_15M:
-        f = mid_fwd_coeff;  r = mid_rev_coeff;  i = mid_ifwd_coeff;  break;
-    case BAND_12M: case BAND_10M: case BAND_6M:
-        f = high_fwd_coeff; r = high_rev_coeff; i = high_ifwd_coeff; break;
-    default:
-        f = 0.0f; r = 0.0f; i = 0.0f; break;
+    // Per-band calibration. BAND_UNKNOWN -> zero coefficients (power reads 0; with
+    // protection on the "band" alarm fires anyway).
+    float f = 0.0f, r = 0.0f, i = 0.0f;
+    Band_t b = current_band_id;
+    if ((unsigned)b < BAND_CAL_COUNT) {
+        f = band_fwd_coeff[b];  r = band_rev_coeff[b];  i = band_ifwd_coeff[b];
     }
 
     uint32_t pm = __get_PRIMASK();

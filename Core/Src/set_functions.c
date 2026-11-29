@@ -68,34 +68,43 @@ void set_band_from_frequency(uint32_t frequency) {
     process_data_on_band_change();
 }
 
+typedef struct {
+    const char *name;
+    Band_t      id;
+} BandEntry_t;
+
+// Indexed by Band_t (entry i has id i) — band_name() relies on that order.
+static const BandEntry_t band_table[] = {
+    { "160m", BAND_160M },
+    { "80m",  BAND_80M  },
+    { "60m",  BAND_60M  },
+    { "40m",  BAND_40M  },
+    { "30m",  BAND_30M  },
+    { "20m",  BAND_20M  },
+    { "17m",  BAND_17M  },
+    { "15m",  BAND_15M  },
+    { "12m",  BAND_12M  },
+    { "10m",  BAND_10M  },
+    { "6m",   BAND_6M   },
+};
+
 Band_t band_from_string(const char *band)
 {
-    typedef struct {
-        const char *name;
-        Band_t      id;
-    } BandEntry_t;
-
-    static const BandEntry_t table[] = {
-        { "160m", BAND_160M },
-        { "80m",  BAND_80M  },
-        { "60m",  BAND_60M  },
-        { "40m",  BAND_40M  },
-        { "30m",  BAND_30M  },
-        { "20m",  BAND_20M  },
-        { "17m",  BAND_17M  },
-        { "15m",  BAND_15M  },
-        { "12m",  BAND_12M  },
-        { "10m",  BAND_10M  },
-        { "6m",   BAND_6M   },
-    };
-
-    for (uint8_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
-        if (strcmp(band, table[i].name) == 0) {
-            return table[i].id;
+    for (uint8_t i = 0; i < sizeof(band_table) / sizeof(band_table[0]); i++) {
+        if (strcmp(band, band_table[i].name) == 0) {
+            return band_table[i].id;
         }
     }
 
     return BAND_UNKNOWN;
+}
+
+const char *band_name(Band_t id)
+{
+    if ((unsigned)id < sizeof(band_table) / sizeof(band_table[0])) {
+        return band_table[id].name;
+    }
+    return "unk";
 }
 
 void set_band_gpio(const char *band)

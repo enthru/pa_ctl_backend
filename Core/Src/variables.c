@@ -82,6 +82,11 @@ float high_fwd_coeff  = DEFAULT_HIGH_FWD_COEFF;
 float high_rev_coeff  = DEFAULT_HIGH_REV_COEFF;
 float high_ifwd_coeff = DEFAULT_HIGH_IFWD_COEFF;
 
+// Per-band calibration; seeded from the group coefficients by Flash_LoadAll().
+float band_fwd_coeff[BAND_CAL_COUNT];
+float band_rev_coeff[BAND_CAL_COUNT];
+float band_ifwd_coeff[BAND_CAL_COUNT];
+
 float voltage_coeff = DEFAULT_VOLTAGE_COEFF;
 float current_coeff = DEFAULT_CURRENT_COEFF;
 float rsrv_coeff    = DEFAULT_RSRV_COEFF;

@@ -10,9 +10,9 @@ extern UART_HandleTypeDef huart3;
 extern UART_HandleTypeDef huart4;
 extern DMA_HandleTypeDef hdma_usart3_rx;
 
-extern char uart_buffer[512];
+extern char uart_buffer[1024];
 extern volatile bool uart_data_ready;
-extern char uart_rx_buffer[512];
+extern char uart_rx_buffer[2048];
 extern volatile uint16_t uart_rx_length;
 extern volatile bool uart_receiving;
 

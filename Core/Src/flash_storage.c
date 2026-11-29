@@ -61,6 +61,18 @@
 #define CONFIG_CRC3_LEN          132
 #define CONFIG_CRC3_ADDR         (FLASH_SECTOR_ADDR + CONFIG_CRC3_LEN)
 
+// Per-band power calibration: for Band_t b (0..10) FWD at 136 + 12*b, REV at +4, IFWD at +8
+// (offsets 136..267), CRC4 at 268 over 0..267. Same scheme again — CRC1..CRC3 keep their
+// meaning, so the image still loads on older firmware (which uses the low/mid/high group
+// coefficients, still written below). CRC4 erased -> older image: the per-band arrays are
+// seeded from the group coefficients.
+#define BAND_CAL_ADDR            (FLASH_SECTOR_ADDR + 136)
+#define BAND_CAL_FWD_ADDR(b)     (BAND_CAL_ADDR + 12u * (uint32_t)(b))
+#define BAND_CAL_REV_ADDR(b)     (BAND_CAL_FWD_ADDR(b) + 4u)
+#define BAND_CAL_IFWD_ADDR(b)    (BAND_CAL_FWD_ADDR(b) + 8u)
+#define CONFIG_CRC4_LEN          (136 + 12 * BAND_CAL_COUNT)   // 268
+#define CONFIG_CRC4_ADDR         (FLASH_SECTOR_ADDR + CONFIG_CRC4_LEN)
+
 #define MIN(a,b) (((a) < (b)) ? (a) : (b))
 
 // IWDG reload values (prescaler 128, ~4 ms/tick — must match MX_IWDG_Init in main.c):
@@ -161,6 +173,20 @@ static bool Flash_EraseSector(void) {
            sector_error == 0xFFFFFFFFu;
 }
 
+// Seed the per-band calibration from the legacy low/mid/high group coefficients (the old
+// grouping: 160-40 m low, 30-15 m mid, 12-6 m high).
+static void band_cal_from_groups(void) {
+    for (int b = 0; b < BAND_CAL_COUNT; b++) {
+        if (b <= BAND_40M) {
+            band_fwd_coeff[b] = low_fwd_coeff;  band_rev_coeff[b] = low_rev_coeff;  band_ifwd_coeff[b] = low_ifwd_coeff;
+        } else if (b <= BAND_15M) {
+            band_fwd_coeff[b] = mid_fwd_coeff;  band_rev_coeff[b] = mid_rev_coeff;  band_ifwd_coeff[b] = mid_ifwd_coeff;
+        } else {
+            band_fwd_coeff[b] = high_fwd_coeff; band_rev_coeff[b] = high_rev_coeff; band_ifwd_coeff[b] = high_ifwd_coeff;
+        }
+    }
+}
+
 static void Flash_SetDefaultValues(void) {
     max_swr             = DEFAULT_MAX_SWR;
     max_current         = DEFAULT_MAX_CURRENT;
@@ -194,6 +220,8 @@ static void Flash_SetDefaultValues(void) {
     acs_sens        = DEFAULT_ACS_SENS;
 
     snprintf(default_band, sizeof(default_band), "%s", DEFAULT_BAND_VALUE);
+
+    band_cal_from_groups();
 }
 
 
@@ -202,8 +230,9 @@ bool Flash_IsDataSaved(void) {
     return (signature == FLASH_SIGNATURE);
 }
 
-#define CONFIG_IMAGE_WORDS  34   // offsets 0..135: values, signature, CRC1, tx_timeout, CRC2,
-                                 // swr_min_power, CRC3
+#define CONFIG_IMAGE_WORDS  68   // offsets 0..271: values, signature, CRC1, tx_timeout, CRC2,
+                                 // swr_min_power, CRC3, per-band calibration, CRC4
+_Static_assert(CONFIG_CRC4_LEN + 4 == CONFIG_IMAGE_WORDS * 4, "config image layout");
 
 static inline void img_put_u32(uint32_t *img, uint32_t addr, uint32_t v) {
     img[(addr - FLASH_SECTOR_ADDR) / 4u] = v;
@@ -262,6 +291,12 @@ static void build_config_image(uint32_t *img) {
     img_put_u32(img, CONFIG_CRC2_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC2_LEN));
     img_put_u32(img, SWR_MIN_POWER_ADDR, swr_min_power);
     img_put_u32(img, CONFIG_CRC3_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC3_LEN));
+    for (int b = 0; b < BAND_CAL_COUNT; b++) {
+        img_put_float(img, BAND_CAL_FWD_ADDR(b),  band_fwd_coeff[b]);
+        img_put_float(img, BAND_CAL_REV_ADDR(b),  band_rev_coeff[b]);
+        img_put_float(img, BAND_CAL_IFWD_ADDR(b), band_ifwd_coeff[b]);
+    }
+    img_put_u32(img, CONFIG_CRC4_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC4_LEN));
 }
 
 static bool program_word(const uint32_t *img, uint32_t addr) {
@@ -289,17 +324,19 @@ bool Flash_SaveAll(void) {
     HAL_FLASH_Unlock();
     bool ok = Flash_EraseSector();
 
-    // Values first, then signature, then CRC1, CRC2, CRC3 — a power loss mid-save leaves the
+    // Values first, then signature, then CRC1..CRC4 — a power loss mid-save leaves the
     // signature or CRC erased, never a valid-looking partial image.
     for (uint32_t addr = FLASH_SECTOR_ADDR; ok && addr < FLASH_SECTOR_ADDR + CONFIG_IMAGE_WORDS * 4u; addr += 4) {
         if (addr == FLASH_SIGNATURE_ADDR || addr == CONFIG_CRC_ADDR ||
-            addr == CONFIG_CRC2_ADDR || addr == CONFIG_CRC3_ADDR) continue;
+            addr == CONFIG_CRC2_ADDR || addr == CONFIG_CRC3_ADDR ||
+            addr == CONFIG_CRC4_ADDR) continue;
         ok = program_word(img, addr);
     }
     if (ok) ok = program_word(img, FLASH_SIGNATURE_ADDR);
     if (ok) ok = program_word(img, CONFIG_CRC_ADDR);
     if (ok) ok = program_word(img, CONFIG_CRC2_ADDR);
     if (ok) ok = program_word(img, CONFIG_CRC3_ADDR);
+    if (ok) ok = program_word(img, CONFIG_CRC4_ADDR);
 
     HAL_FLASH_Lock();
 
@@ -323,13 +360,17 @@ void Flash_LoadAll(void) {
     // signature and keep the values (they get a CRC on the next save). Otherwise a mismatch
     // means corruption/bit-rot: fall back to safe defaults rather than run on bad
     // calibration (which would mis-scale power/SWR).
-    // The newest CRC present covers everything before it: CRC3 (this firmware) -> CRC2
-    // (tx_timeout-era image) -> CRC1 (older image), each falling back when erased.
+    // The newest CRC present covers everything before it: CRC4 (this firmware, per-band
+    // calibration) -> CRC3 (swr_min_power-era) -> CRC2 (tx_timeout-era) -> CRC1 (older
+    // image), each falling back when erased.
+    uint32_t stored_crc4 = *(__IO uint32_t *)CONFIG_CRC4_ADDR;
     uint32_t stored_crc3 = *(__IO uint32_t *)CONFIG_CRC3_ADDR;
     uint32_t stored_crc2 = *(__IO uint32_t *)CONFIG_CRC2_ADDR;
     uint32_t stored_crc  = *(__IO uint32_t *)CONFIG_CRC_ADDR;
     bool corrupt = false;
-    if (stored_crc3 != 0xFFFFFFFFu) {
+    if (stored_crc4 != 0xFFFFFFFFu) {
+        corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC4_LEN) != stored_crc4;
+    } else if (stored_crc3 != 0xFFFFFFFFu) {
         corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC3_LEN) != stored_crc3;
     } else if (stored_crc2 != 0xFFFFFFFFu) {
         corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC2_LEN) != stored_crc2;
@@ -383,5 +424,20 @@ void Flash_LoadAll(void) {
     acs_sens             = Flash_ReadFloat(ACS_SENS, DEFAULT_ACS_SENS);
 
     Flash_ReadString4(DEFAULT_BAND_ADDR, default_band);
+
+    // Per-band calibration. Older image (CRC4 erased) -> seed from the group coefficients
+    // just loaded. Each value is range-checked like a UART-set one; an out-of-range or
+    // erased word falls back to its group value.
+    band_cal_from_groups();
+    if (stored_crc4 != 0xFFFFFFFFu) {
+        for (int b = 0; b < BAND_CAL_COUNT; b++) {
+            float f = Flash_ReadFloat(BAND_CAL_FWD_ADDR(b),  band_fwd_coeff[b]);
+            float r = Flash_ReadFloat(BAND_CAL_REV_ADDR(b),  band_rev_coeff[b]);
+            float i = Flash_ReadFloat(BAND_CAL_IFWD_ADDR(b), band_ifwd_coeff[b]);
+            if (f >= BAND_COEFF_MIN && f <= BAND_COEFF_MAX) band_fwd_coeff[b]  = f;
+            if (r >= BAND_COEFF_MIN && r <= BAND_COEFF_MAX) band_rev_coeff[b]  = r;
+            if (i >= BAND_COEFF_MIN && i <= BAND_COEFF_MAX) band_ifwd_coeff[b] = i;
+        }
+    }
 }
 

@@ -35,8 +35,10 @@ static const char *fmt_u4(char *buf, size_t n, float v)
     return buf;
 }
 
-char uart_buffer[512];
-char uart_rx_buffer[512];
+char uart_buffer[1024];
+// 2048: a calibration packet is ~830 bytes and may arrive in one IDLE frame together with
+// another packet sent back-to-back.
+char uart_rx_buffer[2048];
 static char tele_buf[512];          // dedicated telemetry buffer (sent via IT, async)
 volatile bool uart_data_ready = false;
 volatile uint16_t uart_rx_length = 0;
@@ -353,40 +355,24 @@ static void process_calibration(const char *json) {
     	acs_sens = clamp_float(parse_float(value), ACS_SENS_MIN, ACS_SENS_MAX);
     }
 
-    if (extract_json_value(json, "low_fwd_coeff", value, sizeof(value))) {
-        low_fwd_coeff = clamp_float(parse_float(value), LOW_FWD_COEFF_MIN, LOW_FWD_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "low_rev_coeff", value, sizeof(value))) {
-    	low_rev_coeff = clamp_float(parse_float(value), LOW_REV_COEFF_MIN, LOW_REV_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "low_ifwd_coeff", value, sizeof(value))) {
-    	low_ifwd_coeff = clamp_float(parse_float(value), LOW_IFWD_COEFF_MIN, LOW_IFWD_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "mid_fwd_coeff", value, sizeof(value))) {
-        mid_fwd_coeff = clamp_float(parse_float(value), MID_FWD_COEFF_MIN, MID_FWD_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "mid_rev_coeff", value, sizeof(value))) {
-    	mid_rev_coeff = clamp_float(parse_float(value), MID_REV_COEFF_MIN, MID_REV_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "mid_ifwd_coeff", value, sizeof(value))) {
-    	mid_ifwd_coeff = clamp_float(parse_float(value), MID_IFWD_COEFF_MIN, MID_IFWD_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "high_fwd_coeff", value, sizeof(value))) {
-        high_fwd_coeff = clamp_float(parse_float(value), HIGH_FWD_COEFF_MIN, HIGH_FWD_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "high_rev_coeff", value, sizeof(value))) {
-    	high_rev_coeff = clamp_float(parse_float(value), HIGH_REV_COEFF_MIN, HIGH_REV_COEFF_MAX);
-    }
-
-    if (extract_json_value(json, "high_ifwd_coeff", value, sizeof(value))) {
-    	high_ifwd_coeff = clamp_float(parse_float(value), HIGH_IFWD_COEFF_MIN, HIGH_IFWD_COEFF_MAX);
+    // Per-band power calibration: "<band>_fwd" / "<band>_rev" / "<band>_ifwd" for every band
+    // ("160m_fwd", ..., "6m_ifwd"). A key that is absent keeps the stored value. The search key
+    // includes the opening quote, so "60m_fwd" never matches inside "160m_fwd".
+    for (int b = 0; b < BAND_CAL_COUNT; b++) {
+        char key[16];
+        const char *name = band_name((Band_t)b);
+        snprintf(key, sizeof(key), "%s_fwd", name);
+        if (extract_json_value(json, key, value, sizeof(value))) {
+            band_fwd_coeff[b] = clamp_float(parse_float(value), BAND_COEFF_MIN, BAND_COEFF_MAX);
+        }
+        snprintf(key, sizeof(key), "%s_rev", name);
+        if (extract_json_value(json, key, value, sizeof(value))) {
+            band_rev_coeff[b] = clamp_float(parse_float(value), BAND_COEFF_MIN, BAND_COEFF_MAX);
+        }
+        snprintf(key, sizeof(key), "%s_ifwd", name);
+        if (extract_json_value(json, key, value, sizeof(value))) {
+            band_ifwd_coeff[b] = clamp_float(parse_float(value), BAND_COEFF_MIN, BAND_COEFF_MAX);
+        }
     }
 
     if (extract_json_value(json, "voltage_coeff", value, sizeof(value))) {
@@ -401,15 +387,6 @@ static void process_calibration(const char *json) {
         rsrv_coeff = clamp_float(parse_float(value), RSRV_COEFF_MIN, RSRV_COEFF_MAX);
     }
 
-    if (low_fwd_coeff == 0.0f) low_fwd_coeff = 1.0f;
-    if (low_rev_coeff == 0.0f) low_rev_coeff = 1.0f;
-    if (low_ifwd_coeff == 0.0f) low_ifwd_coeff = 1.0f;
-    if (mid_fwd_coeff == 0.0f) mid_fwd_coeff = 1.0f;
-    if (mid_rev_coeff == 0.0f) mid_rev_coeff = 1.0f;
-    if (mid_ifwd_coeff == 0.0f) mid_ifwd_coeff = 1.0f;
-    if (high_fwd_coeff == 0.0f) high_fwd_coeff = 1.0f;
-    if (high_rev_coeff == 0.0f) high_rev_coeff = 1.0f;
-    if (high_ifwd_coeff == 0.0f) high_ifwd_coeff = 1.0f;
     if (voltage_coeff == 0.0f) voltage_coeff = 1.0f;
     if (current_coeff == 0.0f) current_coeff = 1.0f;
     if (rsrv_coeff == 0.0f) rsrv_coeff = 1.0f;
@@ -566,40 +543,31 @@ static void process_command(const char *json) {
               uart_send_response();
           }
         else if (strcmp(value, "calibration") == 0) {
-                char b_lf[16], b_lr[16], b_li[16], b_mf[16], b_mr[16], b_mi[16];
-                char b_hf[16], b_hr[16], b_hi[16], b_v[16], b_c[16], b_r[16];
-                char b_az[16], b_as[16];
-            	snprintf(uart_buffer, sizeof(uart_buffer),
+            // ~830 bytes with all 11 bands — built piecewise into uart_buffer (1024).
+            char b1[16], b2[16], b3[16], b4[16], b5[16];
+            size_t n = (size_t)snprintf(uart_buffer, sizeof(uart_buffer),
                      "{\"calibration\":{"
-                     "\"low_fwd_coeff\":%s,"
-                     "\"low_rev_coeff\":%s,"
-                     "\"low_ifwd_coeff\":%s,"
-                     "\"mid_fwd_coeff\":%s,"
-                     "\"mid_rev_coeff\":%s,"
-                     "\"mid_ifwd_coeff\":%s,"
-                     "\"high_fwd_coeff\":%s,"
-                     "\"high_rev_coeff\":%s,"
-                     "\"high_ifwd_coeff\":%s,"
-          		     "\"voltage_coeff\":%s,"
+                     "\"voltage_coeff\":%s,"
                      "\"current_coeff\":%s,"
-            		 "\"rsrv_coeff\":%s,"
-            		 "\"acs_zero\":%s,"
-            		 "\"acs_sens\":%s"
-                     "}}\r\n",
-					 fmt_u4(b_lf, sizeof(b_lf), low_fwd_coeff),
-					 fmt_u4(b_lr, sizeof(b_lr), low_rev_coeff),
-					 fmt_u4(b_li, sizeof(b_li), low_ifwd_coeff),
-					 fmt_u4(b_mf, sizeof(b_mf), mid_fwd_coeff),
-					 fmt_u4(b_mr, sizeof(b_mr), mid_rev_coeff),
-					 fmt_u4(b_mi, sizeof(b_mi), mid_ifwd_coeff),
-					 fmt_u4(b_hf, sizeof(b_hf), high_fwd_coeff),
-					 fmt_u4(b_hr, sizeof(b_hr), high_rev_coeff),
-					 fmt_u4(b_hi, sizeof(b_hi), high_ifwd_coeff),
-					 fmt_u4(b_v,  sizeof(b_v),  voltage_coeff),
-					 fmt_u4(b_c,  sizeof(b_c),  current_coeff),
-					 fmt_u4(b_r,  sizeof(b_r),  rsrv_coeff),
-					 fmt_u4(b_az, sizeof(b_az), acs_zero),
-					 fmt_u4(b_as, sizeof(b_as), acs_sens));
+                     "\"rsrv_coeff\":%s,"
+                     "\"acs_zero\":%s,"
+                     "\"acs_sens\":%s",
+                     fmt_u4(b1, sizeof(b1), voltage_coeff),
+                     fmt_u4(b2, sizeof(b2), current_coeff),
+                     fmt_u4(b3, sizeof(b3), rsrv_coeff),
+                     fmt_u4(b4, sizeof(b4), acs_zero),
+                     fmt_u4(b5, sizeof(b5), acs_sens));
+            for (int b = 0; b < BAND_CAL_COUNT && n < sizeof(uart_buffer); b++) {
+                const char *name = band_name((Band_t)b);
+                n += (size_t)snprintf(uart_buffer + n, sizeof(uart_buffer) - n,
+                         ",\"%s_fwd\":%s,\"%s_rev\":%s,\"%s_ifwd\":%s",
+                         name, fmt_u4(b1, sizeof(b1), band_fwd_coeff[b]),
+                         name, fmt_u4(b2, sizeof(b2), band_rev_coeff[b]),
+                         name, fmt_u4(b3, sizeof(b3), band_ifwd_coeff[b]));
+            }
+            if (n < sizeof(uart_buffer)) {
+                snprintf(uart_buffer + n, sizeof(uart_buffer) - n, "}}\r\n");
+            }
             uart_send_response();
         }
         else {

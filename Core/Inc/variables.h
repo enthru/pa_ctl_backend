@@ -80,6 +80,15 @@ extern float high_fwd_coeff;
 extern float high_rev_coeff;
 extern float high_ifwd_coeff;
 
+// Per-band power-detector calibration (FWD / REV / input FWD), indexed by Band_t
+// (BAND_160M..BAND_6M). These are what process_data() uses; the low/mid/high group
+// coefficients above are legacy — kept in the FLASH image for older firmware and used
+// only to seed these arrays when an image without per-band data is loaded.
+#define BAND_CAL_COUNT  BAND_UNKNOWN
+extern float band_fwd_coeff[BAND_CAL_COUNT];
+extern float band_rev_coeff[BAND_CAL_COUNT];
+extern float band_ifwd_coeff[BAND_CAL_COUNT];
+
 extern float voltage_coeff;
 extern float current_coeff;
 extern float rsrv_coeff;
