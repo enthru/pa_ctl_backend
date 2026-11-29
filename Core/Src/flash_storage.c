@@ -54,6 +54,13 @@
 #define CONFIG_CRC2_LEN          124
 #define CONFIG_CRC2_ADDR         (FLASH_SECTOR_ADDR + CONFIG_CRC2_LEN)
 
+// Same scheme once more: swr_min_power at 128, CRC3 at 132 over 0..131 (CRC1/CRC2 keep
+// their meaning, so the image still loads on older firmware). CRC3 erased -> older image,
+// verified through CRC2/CRC1 with swr_min_power at its default.
+#define SWR_MIN_POWER_ADDR       (FLASH_SECTOR_ADDR + 128)
+#define CONFIG_CRC3_LEN          132
+#define CONFIG_CRC3_ADDR         (FLASH_SECTOR_ADDR + CONFIG_CRC3_LEN)
+
 #define MIN(a,b) (((a) < (b)) ? (a) : (b))
 
 // IWDG reload values (prescaler 128, ~4 ms/tick — must match MX_IWDG_Init in main.c):
@@ -168,6 +175,7 @@ static void Flash_SetDefaultValues(void) {
     min_coeff           = DEFAULT_MIN_COEFF;
     autoband            = DEFAULT_AUTOBAND;
     tx_timeout          = DEFAULT_TX_TIMEOUT;
+    swr_min_power       = DEFAULT_SWR_MIN_POWER;
 
     low_fwd_coeff   = DEFAULT_LOW_FWD_COEFF;
     low_rev_coeff   = DEFAULT_LOW_REV_COEFF;
@@ -194,7 +202,8 @@ bool Flash_IsDataSaved(void) {
     return (signature == FLASH_SIGNATURE);
 }
 
-#define CONFIG_IMAGE_WORDS  32   // offsets 0..127: values, signature, CRC1, tx_timeout, CRC2
+#define CONFIG_IMAGE_WORDS  34   // offsets 0..135: values, signature, CRC1, tx_timeout, CRC2,
+                                 // swr_min_power, CRC3
 
 static inline void img_put_u32(uint32_t *img, uint32_t addr, uint32_t v) {
     img[(addr - FLASH_SECTOR_ADDR) / 4u] = v;
@@ -245,12 +254,14 @@ static void build_config_image(uint32_t *img) {
     img_put_float(img, ACS_ZERO,        acs_zero);
     img_put_float(img, ACS_SENS,        acs_sens);
 
-    // CRC1 over 0..115 and CRC2 over 0..123 — computed from the RAM image, NOT read back
+    // CRC1 over 0..115, CRC2 over 0..123, CRC3 over 0..131 — computed from the RAM image, NOT read back
     // from FLASH. A CRC over the readback would match whatever actually got programmed, so
     // a failed word write would be "validated" and silently load as a default next boot.
     img_put_u32(img, CONFIG_CRC_ADDR,  crc32_region((const uint8_t *)img, CONFIG_CRC_LEN));
     img_put_u32(img, TX_TIMEOUT_ADDR,  tx_timeout);
     img_put_u32(img, CONFIG_CRC2_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC2_LEN));
+    img_put_u32(img, SWR_MIN_POWER_ADDR, swr_min_power);
+    img_put_u32(img, CONFIG_CRC3_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC3_LEN));
 }
 
 static bool program_word(const uint32_t *img, uint32_t addr) {
@@ -278,15 +289,17 @@ bool Flash_SaveAll(void) {
     HAL_FLASH_Unlock();
     bool ok = Flash_EraseSector();
 
-    // Values first, then signature, then CRC1 and CRC2 — a power loss mid-save leaves the
+    // Values first, then signature, then CRC1, CRC2, CRC3 — a power loss mid-save leaves the
     // signature or CRC erased, never a valid-looking partial image.
     for (uint32_t addr = FLASH_SECTOR_ADDR; ok && addr < FLASH_SECTOR_ADDR + CONFIG_IMAGE_WORDS * 4u; addr += 4) {
-        if (addr == FLASH_SIGNATURE_ADDR || addr == CONFIG_CRC_ADDR || addr == CONFIG_CRC2_ADDR) continue;
+        if (addr == FLASH_SIGNATURE_ADDR || addr == CONFIG_CRC_ADDR ||
+            addr == CONFIG_CRC2_ADDR || addr == CONFIG_CRC3_ADDR) continue;
         ok = program_word(img, addr);
     }
     if (ok) ok = program_word(img, FLASH_SIGNATURE_ADDR);
     if (ok) ok = program_word(img, CONFIG_CRC_ADDR);
     if (ok) ok = program_word(img, CONFIG_CRC2_ADDR);
+    if (ok) ok = program_word(img, CONFIG_CRC3_ADDR);
 
     HAL_FLASH_Lock();
 
@@ -310,12 +323,15 @@ void Flash_LoadAll(void) {
     // signature and keep the values (they get a CRC on the next save). Otherwise a mismatch
     // means corruption/bit-rot: fall back to safe defaults rather than run on bad
     // calibration (which would mis-scale power/SWR).
-    // CRC2 present (image from this firmware) -> it covers everything, CRC1 included.
-    // CRC2 erased -> older image: fall back to the CRC1 check as before.
+    // The newest CRC present covers everything before it: CRC3 (this firmware) -> CRC2
+    // (tx_timeout-era image) -> CRC1 (older image), each falling back when erased.
+    uint32_t stored_crc3 = *(__IO uint32_t *)CONFIG_CRC3_ADDR;
     uint32_t stored_crc2 = *(__IO uint32_t *)CONFIG_CRC2_ADDR;
     uint32_t stored_crc  = *(__IO uint32_t *)CONFIG_CRC_ADDR;
     bool corrupt = false;
-    if (stored_crc2 != 0xFFFFFFFFu) {
+    if (stored_crc3 != 0xFFFFFFFFu) {
+        corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC3_LEN) != stored_crc3;
+    } else if (stored_crc2 != 0xFFFFFFFFu) {
         corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC2_LEN) != stored_crc2;
     } else if (stored_crc != 0xFFFFFFFFu) {
         corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC_LEN) != stored_crc;
@@ -344,6 +360,9 @@ void Flash_LoadAll(void) {
     uint32_t tot         = Flash_ReadU32(TX_TIMEOUT_ADDR, DEFAULT_TX_TIMEOUT);
     tx_timeout           = (tot >= TX_TIMEOUT_MIN && tot <= TX_TIMEOUT_MAX)
                            ? (uint16_t)tot : DEFAULT_TX_TIMEOUT;
+    uint32_t smp         = Flash_ReadU32(SWR_MIN_POWER_ADDR, DEFAULT_SWR_MIN_POWER);
+    swr_min_power        = (smp >= SWR_MIN_POWER_MIN && smp <= SWR_MIN_POWER_MAX)
+                           ? (uint16_t)smp : DEFAULT_SWR_MIN_POWER;
 
     low_fwd_coeff        = Flash_ReadFloat(LOW_FWD_COEFF, DEFAULT_LOW_FWD_COEFF);
     low_rev_coeff        = Flash_ReadFloat(LOW_REV_COEFF, DEFAULT_LOW_REV_COEFF);

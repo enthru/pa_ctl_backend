@@ -18,6 +18,10 @@ static float c_inv_acs_sens = 1.0f;
 // SWR > N  ⟺  rev/fwd > ((N-1)/(N+1))²  — avoids sqrtf in ISR
 static float swr_thresh_ratio_sq = 0.0f;
 
+// Minimum forward power (W) for the SWR check. Below it the REV detector offset / noise
+// floor dominates and rev/fwd is meaningless (false "swr" at key-up / quiet SSB).
+static float c_swr_min_power = (float)DEFAULT_SWR_MIN_POWER;
+
 // TX time-out timer, in ms (tx_timeout seconds, cached so the ISR does no multiply).
 // A single aligned 32-bit word, so the main-context store is atomic for the ISR.
 // Starts at the default so the timer is armed even before the first config publish.
@@ -54,12 +58,15 @@ void process_data_on_config_change(void) {
     float thr = r * r;
     uint32_t tot = tx_timeout;
     if (tot < TX_TIMEOUT_MIN || tot > TX_TIMEOUT_MAX) tot = DEFAULT_TX_TIMEOUT;
+    uint32_t smp = swr_min_power;
+    if (smp < SWR_MIN_POWER_MIN || smp > SWR_MIN_POWER_MAX) smp = DEFAULT_SWR_MIN_POWER;
 
     uint32_t pm = __get_PRIMASK();
     __disable_irq();
     c_inv_acs_sens = inv;
     swr_thresh_ratio_sq = thr;
     c_tx_timeout_ms = tot * 1000u;
+    c_swr_min_power = (float)smp;
     __set_PRIMASK(pm);
 
     process_data_on_band_change();
@@ -282,7 +289,9 @@ void process_data(void) {
             strcpy(alert_reason, "band");
         }
 
-        if (forward_power > 0.0f) {
+        if (forward_power >= c_swr_min_power) {
+            // Only above swr_min_power (setting, default 100 W): below it the REV detector
+            // offset / noise floor makes the ratio meaningless and would false-trip.
             // rev/fwd > thresh  ⟺  rev > thresh*fwd  (fwd > 0 here). Multiply instead
             // of divide — one VDIV.F32 (~14 non-pipelined cycles) off the 50 kHz path.
             CHECK_PROT(reverse_power, swr_thresh_ratio_sq * forward_power, cnt_swr, "swr")

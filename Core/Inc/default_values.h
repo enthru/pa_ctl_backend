@@ -20,6 +20,9 @@
 #define DEFAULT_MIN_COEFF				50
 // TX timeout (time-out timer), seconds from PTT key-up. Always active, any PTT source.
 #define DEFAULT_TX_TIMEOUT              180
+// SWR protection is evaluated only while forward power is at least this (W). Below it the
+// REV detector offset / noise floor makes the reflected/forward ratio meaningless.
+#define DEFAULT_SWR_MIN_POWER           100
 #define DEFAULT_LOW_FWD_COEFF    		173.0000f
 #define DEFAULT_LOW_REV_COEFF    		173.0000f
 #define DEFAULT_LOW_IFWD_COEFF  		14.2850f
@@ -70,6 +73,8 @@
 #define MAX_MIN_COEFF					90
 #define TX_TIMEOUT_MIN                  10
 #define TX_TIMEOUT_MAX                  1800
+#define SWR_MIN_POWER_MIN               10
+#define SWR_MIN_POWER_MAX               500
 
 #define LOW_FWD_COEFF_MIN 1.0
 #define LOW_FWD_COEFF_MAX 1000.0

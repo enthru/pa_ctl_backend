@@ -299,6 +299,10 @@ static void process_settings(const char *json) {
         tx_timeout = (uint16_t)clamp_long(parse_long(value), TX_TIMEOUT_MIN, TX_TIMEOUT_MAX);
     }
 
+    if (extract_json_value(json, "swr_min_power", value, sizeof(value))) {
+        swr_min_power = (uint16_t)clamp_long(parse_long(value), SWR_MIN_POWER_MIN, SWR_MIN_POWER_MAX);
+    }
+
     if (extract_json_value(json, "autoband", value, sizeof(value))) {
         autoband = parse_bool(value);
     }
@@ -540,6 +544,7 @@ static void process_command(const char *json) {
             		   "\"max_input_power\":%d,"
             		   "\"min_coeff\":%d,"
                        "\"tx_timeout\":%u,"
+                       "\"swr_min_power\":%u,"
                        "\"autoband\":%s,"
                        "\"default_band\":\"%s\""
                        "}}\r\n",
@@ -555,6 +560,7 @@ static void process_command(const char *json) {
 					   max_input_power,
 					   min_coeff,
                        (unsigned)tx_timeout,
+                       (unsigned)swr_min_power,
                        autoband ? "true" : "false",
                        default_band);
               uart_send_response();
