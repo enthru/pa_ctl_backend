@@ -44,11 +44,18 @@
 #endif
 
 #define OW_TIM_RST          500
-#define OW_TIM_RST_DET      100
+// Presence is sampled OW_TIM_RST_DET after the reset release. Spec: the slave waits 15-60 us
+// and then pulls low for 60-240 us, so the presence may already be over at 75 us — sample at
+// 70 us (Maxim AN126), not 100.
+#define OW_TIM_RST_DET      70
 #define OW_TIM_WRITE_HIGH   70
 #define OW_TIM_WRITE_LOW    10
-#define OW_TIM_READ_LOW     10
-#define OW_TIM_READ_SAMPLE  10
+// Read slot: the slave's data is only guaranteed valid for 15 us from the master's falling
+// edge, so READ_LOW + READ_SAMPLE (+ ISR jitter) must stay below 15 us. The old 10 + 10 = 20 us
+// sampled outside that window (worked only on slow-releasing parts; '0' bits could read as '1'
+// -> CRC failures). Short periods are safe: ow_set_arr() forces an update if the ISR was late.
+#define OW_TIM_READ_LOW     3
+#define OW_TIM_READ_SAMPLE  8
 #define OW_TIM_READ_HIGH    60
 
 /* USER CODE END OW_CONFIGURATION */

@@ -24,6 +24,7 @@
 /* USER CODE BEGIN Includes */
 #include "uart_handler.h"
 #include "process_data.h"
+#include "ds18b20.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -73,6 +74,8 @@ extern TIM_HandleTypeDef htim9;
 extern TIM_HandleTypeDef htim12;
 extern DMA_HandleTypeDef hdma_usart3_rx;
 extern UART_HandleTypeDef huart3;
+extern ds18b20_t ds18;     // plate sensor, One-Wire timed by TIM9 (main.c)
+extern ds18b20_t ds18_w;   // water sensor, One-Wire timed by TIM12 (main.c)
 /* USER CODE BEGIN EV */
 
 /* USER CODE END EV */
@@ -240,7 +243,15 @@ void DMA1_Stream1_IRQHandler(void)
 void TIM1_BRK_TIM9_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM1_BRK_TIM9_IRQn 0 */
-
+  // Bare handler for the plate-sensor One-Wire bit timer (same idea as TIM5): only the TIM9
+  // update interrupt is enabled (TIM1 is unused), so skip HAL_TIM_IRQHandler's scan of every
+  // CC/trigger/break source. Less latency = tighter bit timing (the read slot must be
+  // sampled within 15 us of its falling edge).
+  if (TIM9->SR & TIM_SR_UIF) {
+      TIM9->SR = ~TIM_SR_UIF;
+      ow_callback(&ds18.ow);
+  }
+  return;
   /* USER CODE END TIM1_BRK_TIM9_IRQn 0 */
   HAL_TIM_IRQHandler(&htim9);
   /* USER CODE BEGIN TIM1_BRK_TIM9_IRQn 1 */
@@ -284,7 +295,13 @@ void USART3_IRQHandler(void)
 void TIM8_BRK_TIM12_IRQHandler(void)
 {
   /* USER CODE BEGIN TIM8_BRK_TIM12_IRQn 0 */
-
+  // Bare handler for the water-sensor One-Wire bit timer. TIM8 (frequency counter) has no
+  // interrupt enabled and only TIM12's update is used — see TIM1_BRK_TIM9_IRQHandler.
+  if (TIM12->SR & TIM_SR_UIF) {
+      TIM12->SR = ~TIM_SR_UIF;
+      ow_callback(&ds18_w.ow);
+  }
+  return;
   /* USER CODE END TIM8_BRK_TIM12_IRQn 0 */
   HAL_TIM_IRQHandler(&htim8);
   HAL_TIM_IRQHandler(&htim12);

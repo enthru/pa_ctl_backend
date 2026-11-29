@@ -49,6 +49,9 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle);
 /* Write one bit on bus */
 __STATIC_FORCEINLINE void ow_write_bit(ow_t *handle, bool high);
 
+/* Set the length of the current bit phase (timer period) — see definition. */
+__STATIC_FORCEINLINE void ow_set_arr(ow_t *handle, uint32_t arr);
+
 /* Read one bit from bus */
 __STATIC_FORCEINLINE uint8_t ow_read_bit(ow_t *handle);
 
@@ -518,7 +521,7 @@ ow_err_t ow_start(ow_t *handle)
 
     /* Configure timer for reset detection */
     __HAL_TIM_SET_COUNTER(handle->config.tim_handle, 0);
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_RST_DET - 1);
+    ow_set_arr(handle, OW_TIM_RST_DET - 1);
     HAL_TIM_Base_Start_IT(handle->config.tim_handle);
 
   } while (0);
@@ -564,14 +567,14 @@ __STATIC_FORCEINLINE void ow_state_xfer(ow_t *handle)
   {
     /************ Reset phase: pull bus low ************/
     case 0:
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_RST - 1);
+      ow_set_arr(handle, OW_TIM_RST - 1);
       ow_write_bit(handle, false);
       handle->buf.bit_ph++;
       break;
 
     /************ Reset phase: release bus (high) ************/
     case 1:
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_RST_DET - 1);
+      ow_set_arr(handle, OW_TIM_RST_DET - 1);
       ow_write_bit(handle, true);
       handle->buf.bit_ph++;
       break;
@@ -585,14 +588,14 @@ __STATIC_FORCEINLINE void ow_state_xfer(ow_t *handle)
       }
       else
       {
-        __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_RST - 1);
+        ow_set_arr(handle, OW_TIM_RST - 1);
         handle->buf.bit_ph++;
       }
       break;
 
     /************ Writing, phase 1: pull low ************/
     case 3:
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle,
+      ow_set_arr(handle,
         (handle->buf.data[handle->buf.byte_idx] & (1 << handle->buf.bit_idx)) ? OW_TIM_WRITE_LOW - 1 : OW_TIM_WRITE_HIGH - 1);
       ow_write_bit(handle, false);
       handle->buf.bit_ph++;
@@ -600,7 +603,7 @@ __STATIC_FORCEINLINE void ow_state_xfer(ow_t *handle)
 
     /************ Writing, phase 2: release bus ************/
     case 4:
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle,
+      ow_set_arr(handle,
         (handle->buf.data[handle->buf.byte_idx] & (1 << handle->buf.bit_idx)) ? OW_TIM_WRITE_HIGH - 1 : OW_TIM_WRITE_LOW - 1);
       ow_write_bit(handle, true);
       handle->buf.bit_idx++;
@@ -640,21 +643,21 @@ __STATIC_FORCEINLINE void ow_state_xfer(ow_t *handle)
 
     /************ Reading, phase 1: pull low ************/
     case 5:
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_LOW - 1);
+      ow_set_arr(handle, OW_TIM_READ_LOW - 1);
       ow_write_bit(handle, false);
       handle->buf.bit_ph++;
       break;
 
     /************ Reading, phase 2: release bus ************/
     case 6:
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_SAMPLE - 1);
+      ow_set_arr(handle, OW_TIM_READ_SAMPLE - 1);
       ow_write_bit(handle, true);
       handle->buf.bit_ph++;
       break;
 
     /************ Reading, phase 3: sample bus ************/
     case 7:
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_HIGH - 1);
+      ow_set_arr(handle, OW_TIM_READ_HIGH - 1);
       if (ow_read_bit(handle))
       {
         handle->buf.data[handle->buf.write_len + handle->buf.byte_idx] |= (1 << handle->buf.bit_idx);
@@ -714,14 +717,14 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
   {
   /************ Reset phase: pull bus low ************/
   case 0:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_RST - 1);
+    ow_set_arr(handle, OW_TIM_RST - 1);
     ow_write_bit(handle, false);
     handle->buf.bit_ph++;
     break;
 
     /************ Reset phase: release bus (high) ************/
   case 1:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_RST_DET - 1);
+    ow_set_arr(handle, OW_TIM_RST_DET - 1);
     ow_write_bit(handle, true);
     handle->buf.bit_ph++;
     break;
@@ -735,7 +738,7 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
     }
     else
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_RST - 1);
+      ow_set_arr(handle, OW_TIM_RST - 1);
       handle->buf.bit_ph++;
     }
     break;
@@ -744,11 +747,11 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
   case 3:
     if (handle->buf.data[0] & (1 << handle->buf.bit_idx))
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_LOW - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_LOW - 1);
     }
     else
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_HIGH - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_HIGH - 1);
     }
     ow_write_bit(handle, false);
     handle->buf.bit_ph++;
@@ -758,11 +761,11 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
   case 4:
     if (handle->buf.data[0] & (1 << handle->buf.bit_idx))
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_HIGH - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_HIGH - 1);
     }
     else
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_LOW - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_LOW - 1);
     }
     ow_write_bit(handle, true);
     handle->buf.bit_idx++;
@@ -783,21 +786,21 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
 
   /************ Reading, phase 1: pull low ************/
   case 5:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_LOW - 1);
+    ow_set_arr(handle, OW_TIM_READ_LOW - 1);
     ow_write_bit(handle, false);
     handle->buf.bit_ph++;
     break;
 
   /************ reading bit, phase 2 ************/
   case 6:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_SAMPLE - 1);
+    ow_set_arr(handle, OW_TIM_READ_SAMPLE - 1);
     ow_write_bit(handle, true);
     handle->buf.bit_ph++;
     break;
 
   /************ reading bit, phase 3 ************/
   case 7:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_HIGH - 1);
+    ow_set_arr(handle, OW_TIM_READ_HIGH - 1);
     if (ow_read_bit(handle))
     {
       handle->search.val = OW_VAL_1;
@@ -811,21 +814,21 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
 
   /************ reading complement bit, phase 1 ************/
   case 8:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_LOW - 1);
+    ow_set_arr(handle, OW_TIM_READ_LOW - 1);
     ow_write_bit(handle, false);
     handle->buf.bit_ph++;
     break;
 
   /************ Reading, phase 2: release bus ************/
   case 9:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_SAMPLE - 1);
+    ow_set_arr(handle, OW_TIM_READ_SAMPLE - 1);
     ow_write_bit(handle, true);
     handle->buf.bit_ph++;
     break;
 
   /************ Reading, phase 3: sample bus ************/
   case 10:
-    __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_READ_HIGH - 1);
+    ow_set_arr(handle, OW_TIM_READ_HIGH - 1);
     if (ow_read_bit(handle))
     {
       handle->search.val |= OW_VAL_0;
@@ -867,12 +870,12 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
   case 11:
     if (handle->search.val == OW_VAL_1)
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_LOW - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_LOW - 1);
       handle->search.rom_id[handle->buf.bit_idx / 8] |= (1 << (handle->buf.bit_idx % 8));
     }
     else
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_HIGH - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_HIGH - 1);
     }
     ow_write_bit(handle, false);
     handle->buf.bit_ph++;
@@ -882,11 +885,11 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
   case 12:
     if (handle->search.val == OW_VAL_1)
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_HIGH - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_HIGH - 1);
     }
     else
     {
-      __HAL_TIM_SET_AUTORELOAD(handle->config.tim_handle, OW_TIM_WRITE_LOW - 1);
+      ow_set_arr(handle, OW_TIM_WRITE_LOW - 1);
     }
     ow_write_bit(handle, true);
     handle->buf.bit_idx++;
@@ -940,6 +943,28 @@ __STATIC_FORCEINLINE void ow_state_search(ow_t *handle)
   }
 }
 #endif
+
+/*************************************************************************************************/
+/**
+ * @brief Set the length of the current bit phase.
+ * @details The phase is timed from the update event that started it, and this runs inside the
+ *          ISR after that event. If the ISR came late (preempted by the 50 kHz protection ISR,
+ *          or delayed by an IRQ-off section) the counter may already be past the new, short
+ *          period — without the forced update it would then run up to 0xFFFF and stretch the
+ *          phase to ~65 ms (a bus held low that long resets the sensor). CNT > ARR cannot
+ *          reach the natural update soon, so forcing one here never skips a phase.
+ * @param[in] handle: Pointer to 1-Wire handle.
+ * @param[in] arr: Timer auto-reload value (period - 1, timer ticks of 1 us).
+ */
+__STATIC_FORCEINLINE void ow_set_arr(ow_t *handle, uint32_t arr)
+{
+  TIM_TypeDef *tim = handle->config.tim_handle->Instance;
+  tim->ARR = arr;
+  if (tim->CNT > arr)
+  {
+    tim->EGR = TIM_EGR_UG;   /* restart the counter and raise UIF -> next phase now */
+  }
+}
 
 /*************************************************************************************************/
 /**

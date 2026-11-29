@@ -121,22 +121,14 @@ volatile uint8_t telemetry_flag = 0;
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 {
-    // TIM5 (50 kHz protection tick) is handled by a bare TIM5_IRQHandler in
-    // stm32f4xx_it.c that calls process_data() directly — not routed through HAL.
+    // TIM5 (50 kHz protection tick) and TIM9/TIM12 (One-Wire bit timing) are handled by
+    // bare IRQ handlers in stm32f4xx_it.c (process_data() / ow_callback() directly).
     if (htim->Instance == TIM4)
     {
     	telemetry_flag = 1;
         static uint8_t counter = 0;
         tim4_flag = (counter == 1);
         counter = (counter + 1) % 2;
-    }
-    if(htim->Instance == TIM9)
-    {
-    	ow_callback(&ds18.ow);
-    }
-    if(htim->Instance == TIM12)
-    {
-    	ow_callback(&ds18_w.ow);
     }
 }
 
@@ -356,6 +348,11 @@ int main(void)
 	          // Protection switched off mid-search: drop the band check too (the relay
 	          // then closes) without touching the LPF.
 	          getfreq_done(seq);
+	      } else if (ds18b20_is_busy(&ds18) || ds18b20_is_busy(&ds18_w)) {
+	          // A One-Wire transfer is in flight. The measurement's 500 us IRQ-off gates
+	          // would stretch its bit timing (TIM9/TIM12 ISRs) past the 480 us reset
+	          // threshold -> sensor reset (85.00 C) / CRC errors. A transfer takes <= ~8 ms
+	          // and is started only from this loop, so just retry next iteration.
 	      } else {
 	          uint32_t freq = 0;
 	          freq_status_t st = getFrequencyBand(&freq);
