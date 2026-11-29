@@ -217,6 +217,11 @@ void process_data(void) {
     // ~130 kHz ADC transfer-complete ISR that previously refreshed adc_data on every
     // scan; process_data() is the only consumer and runs at 50 kHz, so scaling here
     // is both cheaper and more deterministic for the protection loop.
+    // ADC liveness: OVR is sticky until the main loop restarts the ADC (see adc_fault).
+    if (ADC1->SR & ADC_SR_OVR) {
+        adc_fault = true;
+    }
+
     float raw_v0 = adc_dma_buffer[0] * ADC_SCALE_FACTOR;   // FWD detector
     float raw_v1 = adc_dma_buffer[1] * ADC_SCALE_FACTOR;   // REV detector
     float raw_v2 = adc_dma_buffer[2] * ADC_SCALE_FACTOR;   // Input FWD detector
@@ -253,6 +258,13 @@ void process_data(void) {
     }
 
     if (protection_enabled && !alarm && startup_complete) {
+
+        if (adc_fault) {
+            // Conversions stopped: every power/current/voltage value is frozen, so none of
+            // the checks below can be trusted.
+            trigger_alarm();
+            strcpy(alert_reason, "adc");
+        }
 
         if (current_band_id == BAND_UNKNOWN) {
             trigger_alarm();

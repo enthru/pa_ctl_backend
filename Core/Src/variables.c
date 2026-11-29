@@ -97,3 +97,10 @@ volatile bool flash_busy = false;
 // persisted to FLASH): a reset must always come up in normal reporting mode. Written by
 // the command handler (main loop), read by send_telemetry() (TIM4 ISR) -> volatile.
 volatile bool debug_mode = false;
+
+// Set by process_data() when ADC1 reports an overrun. An overrun (or a DMA transfer error,
+// which stops the stream and makes the next conversion overrun) halts the conversions and
+// freezes adc_dma_buffer at its last values — the protection loop would keep running on
+// stale numbers with no sign of it. The ISR raises an "adc" alarm; the main loop restarts
+// the ADC DMA and clears this flag once TX is safely off.
+volatile bool adc_fault = false;

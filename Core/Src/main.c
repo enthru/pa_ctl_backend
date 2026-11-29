@@ -92,6 +92,7 @@ static void MX_TIM9_Init(void);
 static void MX_CAN1_Init(void);
 /* USER CODE BEGIN PFP */
 static void MX_IWDG_Init(void);
+static void adc_start(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -141,6 +142,16 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 // Clear getfreq_flag only if no new PTT rising edge arrived since `seq` was sampled.
 // Compare + clear under PRIMASK so the ISR cannot set the flag for a new key-up in
 // between (that request must survive, or the relay closes without a band check).
+// Start (or restart) the continuous ADC scan into adc_dma_buffer. Circular DMA keeps the
+// buffer fresh on its own; the per-scan transfer-complete / half-transfer interrupts
+// (~130 kHz) are silenced — process_data() reads the buffer directly at 50 kHz. TE stays
+// enabled. HAL_ADC_Start_DMA also clears a pending OVR flag.
+static void adc_start(void)
+{
+    HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_dma_buffer, 6);
+    __HAL_DMA_DISABLE_IT(&hdma_adc1, DMA_IT_TC | DMA_IT_HT);
+}
+
 static void getfreq_done(uint32_t seq)
 {
     uint32_t pm = __get_PRIMASK();
@@ -213,11 +224,7 @@ int main(void)
   MX_TIM9_Init();
   MX_CAN1_Init();
   /* USER CODE BEGIN 2 */
-  HAL_ADC_Start_DMA(&hadc1, (uint32_t*)adc_dma_buffer, 6);
-  // Circular DMA keeps adc_dma_buffer fresh on its own. Silence the per-scan
-  // transfer-complete / half-transfer interrupts (~130 kHz) — process_data() reads
-  // the buffer directly at 50 kHz. Keep TE (transfer error) so DMA faults are caught.
-  __HAL_DMA_DISABLE_IT(&hdma_adc1, DMA_IT_TC | DMA_IT_HT);
+  adc_start();
 
   // Interrupt priorities (group 4 = 4 preempt bits, 0 sub). The 50 kHz protection
   // loop (TIM5) MUST be able to preempt everything else so its sampling jitter stays
@@ -473,6 +480,17 @@ int main(void)
 	              strcpy(alert_reason, plate_stale ? "plate_sensor" : "water_sensor");
 	          }
 	      }
+	  }
+
+	  // ===== ADC liveness =====
+	  // process_data() latched an ADC overrun (conversions stopped, adc_dma_buffer frozen).
+	  // Restart the scan only once TX is guaranteed off: the ISR has raised the "adc" alarm,
+	  // or protection is off / still in startup so no alarm will come. If the restart fails
+	  // OVR stays set and the fault re-latches on the next tick.
+	  if (adc_fault && (alarm || !protection_enabled || !startup_complete)) {
+	      HAL_ADC_Stop_DMA(&hadc1);
+	      adc_start();
+	      adc_fault = false;
 	  }
 
 	  if (uart_data_ready) {
@@ -1180,6 +1198,8 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  // Fail-safe: drop PTT, the PA relay and PA power before spinning (see fault handlers).
+  GPIOB->BSRR = (uint32_t)(PTT_OUT_Pin | PTT_RELAY_Pin | PWR_CTL_Pin) << 16;
   while (1)
   {
   }
