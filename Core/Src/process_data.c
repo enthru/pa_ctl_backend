@@ -169,7 +169,8 @@ static bool fwd_above = false;  // edge detection for forward_power > 100W
 // operation never approaches them.
 #define KEYUP_BLANK_COUNT 2500   // 2500 * 20us = 50ms
 static uint32_t keyup_blank = 0;
-static uint8_t cnt_noout   = 0;
+// no_output gets its own, much longer confirmation (see NOOUT_CONFIRM_COUNT) -> 16-bit.
+static uint16_t cnt_noout  = 0;
 static uint8_t cnt_curlow  = 0;
 static uint8_t cnt_voltlow = 0;
 static uint8_t cnt_effhigh = 0;
@@ -179,6 +180,14 @@ static uint8_t cnt_effhigh = 0;
 #define LOAD_CUR_MIN     2.0f    // real output (>100W) but current below this (A) -> ACS dead
 #define TX_VOLT_MIN     30.0f    // transmitting but supply reads below this (V)   -> V sensor / rail
 #define COEFF_MAX_PCT   90.0f    // efficiency above this is physically impossible -> under-read
+
+// no_output must hold for 200 ms (10000 * 20 us), not SENSOR_TRIGGER_COUNT. The ACS current
+// sensor responds much slower than the FWD coupler: whenever RF stops while PTT is still held
+// (the exciter drops its carrier a few ms before releasing PTT, SSB/CW pauses) forward power is
+// ~0 at once while the current reading is still decaying from tens of amps -> false no_output
+// at every PTT release. A real no-output fault (bias runaway, dead FWD detector, shorted device)
+// is persistent, and a dangerous current is cut by the max_current check in 60 us anyway.
+#define NOOUT_CONFIRM_COUNT  10000u
 
 static bool delay_active = false;
 // volatile: also written from the main loop by process_data_restart_keyup_delay().
@@ -369,8 +378,15 @@ void process_data(void) {
                 keyup_blank--;
                 cnt_noout = 0;
             } else {
-                CHECK_SENSOR(forward_power < NOOUT_FWD_MAX && current > NOOUT_CUR_MIN,
-                             cnt_noout, "no_output")
+                if (forward_power < NOOUT_FWD_MAX && current > NOOUT_CUR_MIN) {
+                    if (++cnt_noout >= NOOUT_CONFIRM_COUNT) {
+                        cnt_noout = 0;
+                        trigger_alarm();
+                        strcpy(alert_reason, "no_output");
+                    }
+                } else {
+                    cnt_noout = 0;
+                }
             }
         } else {
             cnt_noout = 0;
