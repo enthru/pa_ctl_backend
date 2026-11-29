@@ -29,6 +29,7 @@ extern volatile bool ptt;
 extern bool last_ptt;
 extern volatile bool force_ptt;
 extern volatile bool getfreq_flag;
+extern volatile uint32_t ptt_edge_seq;
 extern uint8_t pwm_pump;
 extern uint8_t pwm_cooler;
 extern float water_temp;

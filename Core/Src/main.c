@@ -108,8 +108,8 @@ static uint8_t water_zero_count = 0;
 // DS18B20 liveness. plate_temp / water_temp only change on a good read, so a dead,
 // disconnected or CRC-failing sensor would otherwise freeze the last value: the
 // over-temperature checks in process_data() would compare against a stale number and
-// auto-PWM would stay at its last duty. A sensor delivers a reading every ~4 s (TIM4
-// 0.5 Hz flag, request + read on alternate ticks), so 15 s = ~3 missed readings.
+// auto-PWM would stay at its last duty. A sensor delivers a reading every ~1.8 s (TIM4
+// ~1.1 Hz flag, request + read on alternate ticks), so 15 s = ~8 missed readings.
 #define TEMP_STALE_MS 15000u
 static uint32_t plate_ok_tick = 0;
 static uint32_t water_ok_tick = 0;
@@ -138,9 +138,27 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     }
 }
 
+// Clear getfreq_flag only if no new PTT rising edge arrived since `seq` was sampled.
+// Compare + clear under PRIMASK so the ISR cannot set the flag for a new key-up in
+// between (that request must survive, or the relay closes without a band check).
+static void getfreq_done(uint32_t seq)
+{
+    uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    if (ptt_edge_seq == seq) {
+        getfreq_flag = false;
+    }
+    __set_PRIMASK(pm);
+}
+
+// Suspicious DS18B20 values need ZERO_CONFIRM_COUNT consecutive reads before they are
+// accepted: 0 (bus glitch) and 85.00 C — the power-on scratchpad value a sensor returns
+// with a VALID CRC after it was reset mid-cycle (e.g. a One-Wire low phase stretched past
+// 480 us while the frequency measurement runs with IRQs off). A real 85 C trips the
+// over-temperature alarm at its (lower) threshold long before this matters.
 static bool confirm_temp(float new_temp, uint8_t *zero_counter)
 {
-    if (new_temp == 0.0f) {
+    if (new_temp == 0.0f || new_temp == 85.0f) {
         (*zero_counter)++;
         if (*zero_counter >= ZERO_CONFIRM_COUNT) {
             return true;
@@ -316,12 +334,15 @@ int main(void)
 	    }
 
 	  if (getfreq_flag) {
+	      // Snapshot the key-up sequence BEFORE reading ptt / measuring: any clear below
+	      // goes through getfreq_done(seq), which keeps the flag if a new edge came since.
+	      uint32_t seq = ptt_edge_seq;
 	      if (!ptt || !protection_enabled) {
 	          // PTT released / disabled / alarmed before a band was locked — abandon the
 	          // pending measurement so the next key-up starts a clean search.
 	          // Protection switched off mid-search: drop the band check too (the relay
 	          // then closes) without touching the LPF.
-	          getfreq_flag = false;
+	          getfreq_done(seq);
 	      } else {
 	          uint32_t freq = 0;
 	          freq_status_t st = getFrequencyBand(&freq);
@@ -346,12 +367,12 @@ int main(void)
 	                      strcpy(alert_reason, "wrong_band");
 	                  }
 	              }
-	              getfreq_flag = false;   // relay may now close
+	              getfreq_done(seq);   // relay may now close (unless re-keyed meanwhile)
 	          } else if (st == FREQ_OUT_OF_BAND) {
 	              // RF present but stably outside every ham band — never key the relay.
 	              trigger_alarm();
 	              strcpy(alert_reason, autoband ? "band" : "unk_freq_on_tx");
-	              getfreq_flag = false;
+	              getfreq_done(seq);
 	          }
 	          // FREQ_NO_SIGNAL / FREQ_UNSTABLE: keep getfreq_flag set, hold the relay open
 	          // and retry next iteration. This is the normal SSB "keyed up, not speaking

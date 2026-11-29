@@ -356,6 +356,7 @@ void process_data(void) {
                 // a kW into the wrong low-pass filter — the primary transistor safeguard.
                 // With protection disabled (calibration / bench work) the check is
                 // bypassed and the relay closes after the usual 30 ms delay.
+                ptt_edge_seq++;
                 getfreq_flag = protection_enabled;
                 delay_active = true;
                 delay_start = HAL_GetTick();

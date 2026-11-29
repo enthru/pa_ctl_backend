@@ -18,6 +18,12 @@ volatile bool enabled = false;
 volatile bool ptt = false;
 bool last_ptt = false;
 volatile bool getfreq_flag;
+// Incremented by the protection ISR on every PTT rising edge (together with setting
+// getfreq_flag). The main loop snapshots it before deciding to clear getfreq_flag and
+// clears only if no new edge arrived meanwhile — otherwise a release+re-key (PTT contact
+// bounce, or a re-key during the ~25 ms measurement) would have its fresh band-check
+// request wiped and the relay would close without a frequency check.
+volatile uint32_t ptt_edge_seq = 0;
 volatile bool force_ptt = false;
 uint8_t pwm_pump = 0;
 uint8_t pwm_cooler = 0;
