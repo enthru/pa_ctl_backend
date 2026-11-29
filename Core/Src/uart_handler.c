@@ -318,10 +318,16 @@ static void process_settings(const char *json) {
     if (max_pump_speed_temp < min_pump_speed_temp) {max_pump_speed_temp = min_pump_speed_temp;}
     if (max_fan_speed_temp < min_fan_speed_temp) {max_fan_speed_temp = min_fan_speed_temp;}
 
-    Flash_SaveAll();
+    bool saved = Flash_SaveAll();
     process_data_on_config_change();
 
-    snprintf(uart_buffer, sizeof(uart_buffer), "{\"response\":\"settings updated\"}\r\n");
+    // The new values are live in RAM either way; only report success if they also reached
+    // FLASH, so the frontend does not believe a setting survives a reset when it will not.
+    if (saved) {
+        snprintf(uart_buffer, sizeof(uart_buffer), "{\"response\":\"settings updated\"}\r\n");
+    } else {
+        snprintf(uart_buffer, sizeof(uart_buffer), "{\"error\":\"flash\"}\r\n");
+    }
     uart_send_response();
 }
 
@@ -404,10 +410,16 @@ static void process_calibration(const char *json) {
     if (current_coeff == 0.0f) current_coeff = 1.0f;
     if (rsrv_coeff == 0.0f) rsrv_coeff = 1.0f;
 
-    Flash_SaveAll();
+    bool saved = Flash_SaveAll();
     process_data_on_config_change();
 
-    snprintf(uart_buffer, sizeof(uart_buffer), "{\"response\":\"calibration updated\"}\r\n");
+    // The new values are live in RAM either way; only report success if they also reached
+    // FLASH, so the frontend does not believe a setting survives a reset when it will not.
+    if (saved) {
+        snprintf(uart_buffer, sizeof(uart_buffer), "{\"response\":\"calibration updated\"}\r\n");
+    } else {
+        snprintf(uart_buffer, sizeof(uart_buffer), "{\"error\":\"flash\"}\r\n");
+    }
     uart_send_response();
 }
 
@@ -438,7 +450,13 @@ static void process_state(const char *json) {
     bool band_req = extract_json_value(json, "band", value, sizeof(value));
     if (band_req) {
         memcpy(new_band, value, sizeof(new_band) - 1);   // [4] stays 0; strcmp stops at value's own NUL
-        if (ptt && strcmp(new_band, current_band) != 0) {
+        // Only a known band name is accepted (same rule as default_band). An empty or garbage
+        // string would select BAND_UNKNOWN: BCD 0x0 (= the 160 m LPF) with zero power
+        // coefficients — a spurious "band" alarm with protection on, and with protection off
+        // TX into the 160 m filter with power reading 0. Keep the current band instead.
+        if (strlen(value) >= sizeof(new_band) ||          // "160mm" must not truncate to "160m"
+            band_from_string(new_band) == BAND_UNKNOWN ||
+            (ptt && strcmp(new_band, current_band) != 0)) {
             band_req = false;
         }
     }
@@ -449,8 +467,7 @@ static void process_state(const char *json) {
         // reads the current_band string. current_band_id is assigned only after the
         // string is fully written, so the ISR sees the old valid band until the switch
         // is complete — no IRQ gate needed here.
-        strncpy(current_band, value, sizeof(current_band) - 1);
-        current_band[sizeof(current_band) - 1] = '\0';
+        memcpy(current_band, new_band, sizeof(current_band));
 
         current_band_id = band_from_string(current_band);
         set_band_gpio(current_band);

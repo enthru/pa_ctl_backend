@@ -95,35 +95,7 @@ static void iwdg_set_reload(uint16_t rlr) {
 #error "Invalid flash address for STM32F405RGTx"
 #endif
 
-// ==== Универсальные функции чтения/записи ====
-__attribute__((section(".RamFunc")))
-void Flash_WriteU32(uint32_t address, uint32_t value) {
-	if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, address, value) != HAL_OK) {
-	    //Error_Handler();
-	}
-}
-
-__attribute__((section(".RamFunc")))
-void Flash_WriteBool(uint32_t address, bool value) {
-	if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, address, value ? 1 : 0) != HAL_OK) {
-        //Error_Handler();
-    }
-}
-
-__attribute__((section(".RamFunc")))
-void Flash_WriteFloat(uint32_t address, float value) {
-    union {
-        float f;
-        uint32_t u;
-    } conv;
-    conv.f = value;
-
-    if (HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, address, conv.u) != HAL_OK) {
-        //Error_Handler();
-    }
-}
-
-
+// ==== Универсальные функции чтения ====
 __attribute__((section(".RamFunc")))
 uint8_t Flash_ReadU8(uint32_t address, uint8_t default_val) {
     uint32_t raw = *(__IO uint32_t*)address;
@@ -159,13 +131,6 @@ float Flash_ReadFloat(uint32_t address, float default_val) {
 }
 
 __attribute__((section(".RamFunc")))
-void Flash_WriteString4(uint32_t address, const char *str) {
-	uint32_t packed = 0;
-	memcpy(&packed, str, 4);
-	HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, address, packed);
-}
-
-__attribute__((section(".RamFunc")))
 void Flash_ReadString4(uint32_t address, char *dest) {
 	uint32_t packed = *(__IO uint32_t*)address;
 	if (packed == 0xFFFFFFFF) {
@@ -177,9 +142,7 @@ void Flash_ReadString4(uint32_t address, char *dest) {
 
 
 __attribute__((section(".RamFunc")))
-void Flash_EraseSector(void) {
-    //HAL_FLASH_Unlock();
-
+static bool Flash_EraseSector(void) {
     FLASH_EraseInitTypeDef erase;
     erase.TypeErase = FLASH_TYPEERASE_SECTORS;
     erase.Sector = FLASH_SECTOR_11;
@@ -187,12 +150,8 @@ void Flash_EraseSector(void) {
     erase.VoltageRange = FLASH_VOLTAGE_RANGE_3;
 
     uint32_t sector_error;
-    HAL_StatusTypeDef status = HAL_FLASHEx_Erase(&erase, &sector_error);
-
-    if (status != HAL_OK) {
-    }
-
-    //HAL_FLASH_Lock();
+    return HAL_FLASHEx_Erase(&erase, &sector_error) == HAL_OK &&
+           sector_error == 0xFFFFFFFFu;
 }
 
 static void Flash_SetDefaultValues(void) {
@@ -235,7 +194,72 @@ bool Flash_IsDataSaved(void) {
     return (signature == FLASH_SIGNATURE);
 }
 
-void Flash_SaveAll(void) {
+#define CONFIG_IMAGE_WORDS  32   // offsets 0..127: values, signature, CRC1, tx_timeout, CRC2
+
+static inline void img_put_u32(uint32_t *img, uint32_t addr, uint32_t v) {
+    img[(addr - FLASH_SECTOR_ADDR) / 4u] = v;
+}
+
+static inline void img_put_float(uint32_t *img, uint32_t addr, float f) {
+    uint32_t u;
+    memcpy(&u, &f, sizeof(u));
+    img_put_u32(img, addr, u);
+}
+
+// Build the exact config image in RAM. Unused words stay 0xFFFFFFFF (erased state), so the
+// image is byte-identical to the old word-by-word layout and loads on older firmware.
+static void build_config_image(uint32_t *img) {
+    memset(img, 0xFF, CONFIG_IMAGE_WORDS * 4u);
+
+    img_put_u32(img, MAX_SWR_ADDR,             max_swr);
+    img_put_u32(img, MAX_CURRENT_ADDR,         max_current);
+    img_put_u32(img, MAX_VOLTAGE_ADDR,         max_voltage);
+    img_put_u32(img, MAX_WATER_TEMP_ADDR,      max_water_temp);
+    img_put_u32(img, MAX_PLATE_TEMP_ADDR,      max_plate_temp);
+    img_put_u32(img, MAX_PUMP_SPEED_TEMP_ADDR, max_pump_speed_temp);
+    img_put_u32(img, MIN_PUMP_SPEED_TEMP_ADDR, min_pump_speed_temp);
+    img_put_u32(img, MAX_FAN_SPEED_TEMP_ADDR,  max_fan_speed_temp);
+    img_put_u32(img, MIN_FAN_SPEED_TEMP_ADDR,  min_fan_speed_temp);
+    img_put_u32(img, AUTOBAND_ADDR,            autoband ? 1u : 0u);
+
+    uint32_t band;
+    memcpy(&band, default_band, 4);
+    img_put_u32(img, DEFAULT_BAND_ADDR,        band);
+
+    img_put_u32(img, FLASH_SIGNATURE_ADDR,     FLASH_SIGNATURE);
+    img_put_u32(img, MAX_INPUT_POWER_ADDR,     max_input_power);
+
+    img_put_float(img, LOW_FWD_COEFF,   low_fwd_coeff);
+    img_put_float(img, LOW_REV_COEFF,   low_rev_coeff);
+    img_put_float(img, LOW_IFWD_COEFF,  low_ifwd_coeff);
+    img_put_float(img, MID_FWD_COEFF,   mid_fwd_coeff);
+    img_put_float(img, MID_REV_COEFF,   mid_rev_coeff);
+    img_put_float(img, MID_IFWD_COEFF,  mid_ifwd_coeff);
+    img_put_float(img, HIGH_FWD_COEFF,  high_fwd_coeff);
+    img_put_float(img, HIGH_REV_COEFF,  high_rev_coeff);
+    img_put_float(img, HIGH_IFWD_COEFF, high_ifwd_coeff);
+    img_put_float(img, VOLTAGE_COEFF,   voltage_coeff);
+    img_put_float(img, CURRENT_COEFF,   current_coeff);
+    img_put_float(img, RSRV_COEFF,      rsrv_coeff);
+    img_put_u32  (img, MIN_COEFF,       min_coeff);
+    img_put_float(img, ACS_ZERO,        acs_zero);
+    img_put_float(img, ACS_SENS,        acs_sens);
+
+    // CRC1 over 0..115 and CRC2 over 0..123 — computed from the RAM image, NOT read back
+    // from FLASH. A CRC over the readback would match whatever actually got programmed, so
+    // a failed word write would be "validated" and silently load as a default next boot.
+    img_put_u32(img, CONFIG_CRC_ADDR,  crc32_region((const uint8_t *)img, CONFIG_CRC_LEN));
+    img_put_u32(img, TX_TIMEOUT_ADDR,  tx_timeout);
+    img_put_u32(img, CONFIG_CRC2_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC2_LEN));
+}
+
+static bool program_word(const uint32_t *img, uint32_t addr) {
+    uint32_t v = img[(addr - FLASH_SECTOR_ADDR) / 4u];
+    if (v == 0xFFFFFFFFu) return true;   // erased already — nothing to program
+    return HAL_FLASH_Program(FLASH_TYPEPROGRAM_WORD, addr, v) == HAL_OK;
+}
+
+bool Flash_SaveAll(void) {
     // Hard TX interlock: forbid transmission for the whole persistent-memory operation.
     // Erasing sector 11 stalls code fetch on single-bank F4 (~1-4 s) and freezes the
     // protection ISR, so drive PTT/relay off and hold flash_busy (process_data() refuses
@@ -244,62 +268,35 @@ void Flash_SaveAll(void) {
     HAL_GPIO_WritePin(PTT_OUT_GPIO_Port,   PTT_OUT_Pin,   GPIO_PIN_RESET);
     HAL_GPIO_WritePin(PTT_RELAY_GPIO_Port, PTT_RELAY_Pin, GPIO_PIN_RESET);
 
+    uint32_t img[CONFIG_IMAGE_WORDS];
+    build_config_image(img);
+
     // The main loop cannot refresh the watchdog while the erase stalls the CPU, so widen
     // the IWDG window to span the whole operation, then restore the ~1 s window at the end.
     iwdg_set_reload(IWDG_RELOAD_FLASH);
 
     HAL_FLASH_Unlock();
-    Flash_EraseSector();
+    bool ok = Flash_EraseSector();
 
-    Flash_WriteU32(MAX_SWR_ADDR, max_swr);
-    Flash_WriteU32(MAX_CURRENT_ADDR, max_current);
-    Flash_WriteU32(MAX_VOLTAGE_ADDR, max_voltage);
-    Flash_WriteU32(MAX_WATER_TEMP_ADDR, max_water_temp);
-    Flash_WriteU32(MAX_PLATE_TEMP_ADDR, max_plate_temp);
-    Flash_WriteU32(MAX_PUMP_SPEED_TEMP_ADDR, max_pump_speed_temp);
-    Flash_WriteU32(MIN_PUMP_SPEED_TEMP_ADDR, min_pump_speed_temp);
-    Flash_WriteU32(MAX_FAN_SPEED_TEMP_ADDR, max_fan_speed_temp);
-    Flash_WriteU32(MIN_FAN_SPEED_TEMP_ADDR, min_fan_speed_temp);
-    Flash_WriteU32(MAX_INPUT_POWER_ADDR, max_input_power);
-    Flash_WriteU32(MIN_COEFF, min_coeff);           // <-- было WriteFloat
-
-    Flash_WriteBool(AUTOBAND_ADDR, autoband);
-
-    Flash_WriteFloat(LOW_FWD_COEFF, low_fwd_coeff);
-    Flash_WriteFloat(LOW_REV_COEFF, low_rev_coeff);
-    Flash_WriteFloat(LOW_IFWD_COEFF, low_ifwd_coeff);
-
-    Flash_WriteFloat(MID_FWD_COEFF, mid_fwd_coeff);
-    Flash_WriteFloat(MID_REV_COEFF, mid_rev_coeff);
-    Flash_WriteFloat(MID_IFWD_COEFF, mid_ifwd_coeff);
-
-    Flash_WriteFloat(HIGH_FWD_COEFF, high_fwd_coeff);
-    Flash_WriteFloat(HIGH_REV_COEFF, high_rev_coeff);
-    Flash_WriteFloat(HIGH_IFWD_COEFF, high_ifwd_coeff);
-
-    Flash_WriteFloat(VOLTAGE_COEFF, voltage_coeff);
-    Flash_WriteFloat(CURRENT_COEFF, current_coeff);
-    Flash_WriteFloat(RSRV_COEFF, rsrv_coeff);
-    Flash_WriteFloat(ACS_ZERO, acs_zero);
-    Flash_WriteFloat(ACS_SENS, acs_sens);
-
-    Flash_WriteString4(DEFAULT_BAND_ADDR, default_band);
-
-    Flash_WriteU32(FLASH_SIGNATURE_ADDR, FLASH_SIGNATURE);
-
-    // CRC over everything just written (signature included), stored last.
-    uint32_t crc = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC_LEN);
-    Flash_WriteU32(CONFIG_CRC_ADDR, crc);
-
-    // Fields past CRC1, then CRC2 over everything (CRC1 included), stored last.
-    Flash_WriteU32(TX_TIMEOUT_ADDR, tx_timeout);
-    uint32_t crc2 = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC2_LEN);
-    Flash_WriteU32(CONFIG_CRC2_ADDR, crc2);
+    // Values first, then signature, then CRC1 and CRC2 — a power loss mid-save leaves the
+    // signature or CRC erased, never a valid-looking partial image.
+    for (uint32_t addr = FLASH_SECTOR_ADDR; ok && addr < FLASH_SECTOR_ADDR + CONFIG_IMAGE_WORDS * 4u; addr += 4) {
+        if (addr == FLASH_SIGNATURE_ADDR || addr == CONFIG_CRC_ADDR || addr == CONFIG_CRC2_ADDR) continue;
+        ok = program_word(img, addr);
+    }
+    if (ok) ok = program_word(img, FLASH_SIGNATURE_ADDR);
+    if (ok) ok = program_word(img, CONFIG_CRC_ADDR);
+    if (ok) ok = program_word(img, CONFIG_CRC2_ADDR);
 
     HAL_FLASH_Lock();
 
+    // Read back and compare the whole image: catches a write that HAL reported OK but
+    // that did not stick (e.g. a word that was not erased).
+    if (ok) ok = memcmp((const void *)FLASH_SECTOR_ADDR, img, sizeof(img)) == 0;
+
     iwdg_set_reload(IWDG_RELOAD_NORMAL);
     flash_busy = false;
+    return ok;
 }
 
 void Flash_LoadAll(void) {
