@@ -303,7 +303,11 @@ static void process_settings(const char *json) {
         autoband = parse_bool(value);
     }
 
-    if (extract_json_value(json, "default_band", value, sizeof(value))) {
+    // Only a known band name is accepted. An unknown string would be persisted, load as
+    // BAND_UNKNOWN on boot (-> "band" alarm), and the "band" alarm reset restores
+    // default_band — so it would re-trip forever. An invalid value keeps the stored one.
+    if (extract_json_value(json, "default_band", value, sizeof(value)) &&
+        band_from_string(value) != BAND_UNKNOWN) {
         // Bounded copy with a constant limit (4 chars + guaranteed NUL at [4]). The old
         // strncpy(len) left default_band unterminated when len == BAND_MAX_LENGTH and only
         // happened to work because index 4 was already zero.

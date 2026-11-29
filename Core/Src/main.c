@@ -31,6 +31,7 @@
 #include "frequency_measurement.h"
 #include "ds18b20.h"
 #include "ow.h"
+#include "default_values.h"
 #include <string.h>
 
 
@@ -242,6 +243,11 @@ int main(void)
   HAL_NVIC_SetPriority(DMA2_Stream0_IRQn,    3, 0);
 
   Flash_LoadAll();
+  // An image written by older firmware may hold an unvalidated default_band. Fall back to
+  // the built-in default (RAM only) so boot / "band" alarm reset never loop on BAND_UNKNOWN.
+  if (band_from_string(default_band) == BAND_UNKNOWN) {
+      strcpy(default_band, DEFAULT_BAND_VALUE);
+  }
   strncpy(current_band, default_band, sizeof(current_band));
   current_band[sizeof(current_band) - 1] = '\0';
   current_band_id = band_from_string(current_band);
