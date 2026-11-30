@@ -5,6 +5,7 @@
 #include "flash_storage.h"
 #include "default_values.h"
 #include "process_data.h"
+#include "frequency_measurement.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -39,7 +40,7 @@ char uart_buffer[1024];
 // 2048: a calibration packet is ~830 bytes and may arrive in one IDLE frame together with
 // another packet sent back-to-back.
 char uart_rx_buffer[2048];
-static char tele_buf[512];          // dedicated telemetry buffer (sent via IT, async)
+static char tele_buf[640];          // dedicated telemetry buffer (sent via IT, async)
 volatile bool uart_data_ready = false;
 volatile uint16_t uart_rx_length = 0;
 volatile bool uart_receiving = false;
@@ -109,6 +110,22 @@ void send_telemetry(void)
         strcpy(b_rsrv, "0.000");    // reserve ADC channel is only reported in debug mode
     }
 
+    // Band-detection statistics of the current / last key-up search (debug mode only, so
+    // the normal frame is unchanged): ms with RF, agreeing 1 ms pairs, ms to the decision
+    // (0 = undecided), frequency, and the search status.
+    char b_fsrch[112];
+    b_fsrch[0] = '\0';
+    if (debug_mode) {
+        static const char *const st_name[] = { "none", "wait", "lock", "oob" };
+        freq_debug_t fd;
+        freq_debug_get(&fd);
+        snprintf(b_fsrch, sizeof(b_fsrch),
+                 ",\"fsrch\":{\"st\":\"%s\",\"rf_ms\":%lu,\"pairs\":%lu,\"t_ms\":%lu,\"hz\":%lu}",
+                 ((unsigned)fd.status < 4u) ? st_name[fd.status] : "?",
+                 (unsigned long)fd.rf_ms, (unsigned long)fd.pairs,
+                 (unsigned long)fd.decide_ms, (unsigned long)fd.hz);
+    }
+
     // Temperatures come from the DS18B20 one-wire sensors, not from the ADC, so they are
     // reported unchanged in both modes.
     fmt_u3(b_water, sizeof(b_water), water_temp);
@@ -137,6 +154,7 @@ void send_telemetry(void)
                        "\"auto_pwm_fan\":%s,"
 					   "\"protection_enabled\":%s,"
 					   "\"debug\":%s"
+                       "%s"
                        "}}\r\n",
                        b_fwd,
                        b_ref,
@@ -158,7 +176,8 @@ void send_telemetry(void)
                        auto_pwm_pump ? "true" : "false",
                        auto_pwm_fan ? "true" : "false",
                        protection_enabled ? "true" : "false",
-                       debug_mode ? "true" : "false");
+                       debug_mode ? "true" : "false",
+                       b_fsrch);
 
     if (len > 0 && len < (int)sizeof(tele_buf)) {
         HAL_UART_Transmit_IT(&huart3, (uint8_t*)tele_buf, len);

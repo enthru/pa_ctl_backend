@@ -250,6 +250,7 @@ int main(void)
   HAL_TIM_Base_Start_IT(&htim4);
 
   HAL_TIM_IC_Init(&htim8);
+  FrequencyCounter_Init();   // TIM8 free-running HF_IN counter (sampled by TIM5 ISR)
 
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);
   HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_2);
@@ -348,14 +349,12 @@ int main(void)
 	          // Protection switched off mid-search: drop the band check too (the relay
 	          // then closes) without touching the LPF.
 	          getfreq_done(seq);
-	      } else if (ds18b20_is_busy(&ds18) || ds18b20_is_busy(&ds18_w)) {
-	          // A One-Wire transfer is in flight. The measurement's 500 us IRQ-off gates
-	          // would stretch its bit timing (TIM9/TIM12 ISRs) past the 480 us reset
-	          // threshold -> sensor reset (85.00 C) / CRC errors. A transfer takes <= ~8 ms
-	          // and is started only from this loop, so just retry next iteration.
 	      } else {
+	          // Non-blocking, no IRQ masking: consumes the 1 ms HF_IN counts the protection
+	          // ISR has stored since the last call. Evidence is kept for the whole key-up
+	          // (same seq), so SSB pauses between syllables do not restart the search.
 	          uint32_t freq = 0;
-	          freq_status_t st = getFrequencyBand(&freq);
+	          freq_status_t st = getFrequencyBand(seq, &freq);
 
 	          if (st == FREQ_LOCKED) {
 	              if (autoband) {

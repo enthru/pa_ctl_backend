@@ -250,6 +250,9 @@ float process_data_get_swr(void) {
 }
 
 void process_data(void) {
+    // HF_IN edge count latched first thing: fixed ISR-entry latency -> jitter-free 100 us
+    // windows. A single load; the store into the ring happens after the protection below.
+    uint16_t freq_cnt = (uint16_t)TIM8->CNT;
 
     // Read the DMA buffer directly (circular DMA keeps it fresh). This removes the
     // ~130 kHz ADC transfer-complete ISR that previously refreshed adc_data on every
@@ -452,4 +455,8 @@ void process_data(void) {
         HAL_GPIO_WritePin(PWR_CTL_GPIO_Port, PWR_CTL_Pin,
                           want_pwr ? GPIO_PIN_SET : GPIO_PIN_RESET);
     }
+
+    // 1 ms HF_IN counter snapshot for band detection. Deliberately LAST: every protection
+    // decision of this tick is already taken, so it adds nothing to the reaction time.
+    freq_sample_tick(freq_cnt);
 }

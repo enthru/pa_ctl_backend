@@ -1,181 +1,163 @@
 #include "frequency_measurement.h"
 #include <stdbool.h>
-#include <string.h>
 #include "set_functions.h"
 
+// Band decision from 100 us counts (pair scheme ported from the pa50 firmware, window
+// size chosen from SWD recordings on this board).
+//
+// Why short windows: on SSB the counter is exact only while the RF envelope is above the
+// HF_IN input threshold. When the envelope dips, periods are lost and the count reads LOW,
+// spread anywhere from 0 to the right value. Recorded on this board (40/20/10 m SSB,
+// full-drive peaks ~700 W): with 1 ms windows only 1-3 % of the non-zero milliseconds
+// read right — the envelope is above the threshold for only a few hundred us at a time —
+// and a lock took seconds. With 100 us windows 47-62 % of the non-zero windows are exact
+// (a steady carrier: 100 %).
+//
+// What decides: two ADJACENT windows agreeing (within 1 %, min FREQ_AGREE_MIN_CNT counts)
+// almost only happens when both are right — lost periods give random low values that do
+// not repeat. So a pair is the unit of evidence. Bad windows are skipped (they reset
+// nothing); a pair on a different frequency replaces the candidate. FREQ_LOCK_PAIRS pairs
+// agreeing with the candidate decide. One window resolves 10 kHz, so the decision uses
+// the MEAN count of all the candidate's pairs (~1 kHz) to pick the band — near a band
+// edge a single window could fall outside it. Evidence is kept across SSB pauses for the
+// whole key-up (until a new PTT edge). Replaying the recording from every 20 ms start
+// point: no foreign band, no false out-of-band; median time to lock 60-200 ms on SSB
+// (from the start point, including the operator's pauses), ~1 ms on a carrier.
+//
+// The counter needs no interrupt masking at all: TIM8 runs freely and the protection ISR
+// only snapshots it (freq_sample_tick), so the protection loop is never blinded and the
+// One-Wire bit timing is never stretched.
 
-#define MEDIAN_FILTER_SIZE     5
-#define HYSTERESIS_THRESHOLD   10000
+#define FREQ_HZ_PER_CNT       10000u     // one count in a 100 us window
+#define FREQ_RF_MIN_CNT       100u       // < 1 MHz: no RF (or envelope dip)
+#define FREQ_AGREE_PERMILLE   10u        // two readings agree within 1 % ...
+#define FREQ_AGREE_MIN_CNT    2u         // ... but never tighter than 2 counts (quantisation)
+#define FREQ_LOCK_PAIRS       8u         // agreeing pairs on one in-band frequency to lock
+#define FREQ_OOB_PAIRS        16u        // ... on one out-of-band frequency to alarm
 
-// Valid raw-measurement window. Upper bound must be above 6 m (50-54 MHz) + margin —
-// the old 52 MHz cutoff silently rejected the top half of 6 m so it could never lock.
-#define FREQ_VALID_MIN_HZ      1000000u
-#define FREQ_VALID_MAX_HZ      55000000u
+volatile uint16_t freq_ring[FREQ_RING_LEN];
+volatile uint32_t freq_ring_head = 0;
+uint16_t freq_prev_cnt = 0;
+uint8_t  freq_tick_div = 0;
 
-static uint32_t last_stable_frequency = 0;
+static bool     s_valid = false;   // a search is running for s_seq
+static uint32_t s_seq;
+static uint32_t s_tail;            // next ring index to process
+static uint32_t s_start;           // ring index at search start
+static uint32_t s_prev;            // count of the previous window (pair check), 0 = none
+static uint32_t s_cand;            // candidate count (first pair that started it)
+static uint32_t s_cand_sum;        // sum of the agreeing counts (for the mean)
+static uint32_t s_agree;           // pairs agreeing with the candidate
+static freq_debug_t s_dbg;
 
-//#define FREQ_PPM_CORRECTION  -28506
-#define FREQ_PPM_CORRECTION     1
-
-static inline uint32_t ApplyPPMCorrection(uint32_t freq)
+void FrequencyCounter_Init(void)
 {
-    int64_t corrected = (int64_t)freq * (1000000LL + FREQ_PPM_CORRECTION);
-    return (uint32_t)(corrected / 1000000LL);
-}
-
-uint32_t FrequencyCounter_MeasureRaw(void)
-{
-    uint32_t end_count;
-
-    TIM8->CNT = 0;
-    TIM3->CNT = 0;
-
-    TIM8->CR1 = TIM_CR1_CEN;
-    TIM3->CR1 = TIM_CR1_CEN;
-
-    // Wait for the 500 us gate to expire. Bounded spin: the gate always finishes in
-    // ~42000 timer ticks, so a generous cycle cap turns a stuck/misconfigured TIM3
-    // (which would otherwise hang the main loop until the IWDG resets) into a clean
-    // "no measurement" return instead.
-    uint32_t guard = 2000000u;
-    while (!(TIM3->SR & TIM_SR_UIF)) {
-        if (--guard == 0) {
-            TIM8->CR1 = 0;
-            TIM3->CR1 = 0;
-            return 0;
-        }
-    }
-
-    TIM3->SR = 0;
     TIM8->CR1 = 0;
-    TIM3->CR1 = 0;
-
-    end_count = TIM8->CNT;
-
-    return end_count * 2000; // GATE_TIME_MULTIPLIER    2000
-
+    TIM8->CNT = 0;
+    freq_prev_cnt = 0;
+    TIM8->CR1 = TIM_CR1_CEN;       // ARR = 0xFFFF: free-running 16-bit edge counter
 }
 
-static uint32_t MedianOfArray(uint32_t *arr, uint8_t n)
+static bool cnt_agree(uint32_t a, uint32_t b)
 {
-    for (uint8_t i = 0; i < n - 1; i++) {
-        for (uint8_t j = i + 1; j < n; j++) {
-            if (arr[i] > arr[j]) {
-                uint32_t tmp = arr[i];
-                arr[i] = arr[j];
-                arr[j] = tmp;
-            }
-        }
-    }
-    return arr[n / 2];
+    uint32_t hi   = (a > b) ? a : b;
+    uint32_t diff = (a > b) ? (a - b) : (b - a);
+    uint32_t tol  = hi * FREQ_AGREE_PERMILLE / 1000u;
+    if (tol < FREQ_AGREE_MIN_CNT) tol = FREQ_AGREE_MIN_CNT;
+    return hi != 0u && diff <= tol;
 }
 
-uint32_t FrequencyCounter_GetRobustFrequency(void)
+static void search_reset(uint32_t seq)
 {
-    uint32_t measurements[MEDIAN_FILTER_SIZE];
-    uint8_t valid_count = 0;
-
-    // Each raw measurement is a 500 us hardware gate that must not be interrupted
-    // between gate-expiry and stopping TIM8 (an ISR there over-counts). Disable IRQs
-    // only for the single measurement, not the whole batch — this caps the protection
-    // blind-spot at ~500 us instead of ~2.5 ms. Measurement runs while the PA relay is
-    // still open (pre-RF window), so brief blind time here is acceptable; the median +
-    // hysteresis + consecutive-band voting below reject any measurement that still slips.
-    for (int i = 0; i < MEDIAN_FILTER_SIZE; i++) {
-        uint32_t pm = __get_PRIMASK();
-        __disable_irq();
-        uint32_t m = FrequencyCounter_MeasureRaw();
-        __set_PRIMASK(pm);
-
-        if (m > FREQ_VALID_MIN_HZ && m < FREQ_VALID_MAX_HZ) {
-            measurements[valid_count++] = m;
-        }
-    }
-
-    if (valid_count == 0) {
-        return 0;
-    }
-
-    uint32_t median = MedianOfArray(measurements, valid_count);
-
-    if (last_stable_frequency == 0) {
-        last_stable_frequency = median;
-    } else {
-        uint32_t deviation = (median > last_stable_frequency) ?
-                             (median - last_stable_frequency) :
-                             (last_stable_frequency - median);
-
-        if (deviation > HYSTERESIS_THRESHOLD) {
-            last_stable_frequency = median;
-        }
-    }
-
-    return ApplyPPMCorrection(last_stable_frequency);
+    s_valid = true;
+    s_seq   = seq;
+    s_tail  = freq_ring_head;
+    s_start = s_tail;
+    s_prev  = 0;
+    s_agree = 0;
+    s_dbg.rf_ms = 0;
+    s_dbg.pairs = 0;
+    s_dbg.decide_ms = 0;
+    s_dbg.hz = 0;
+    s_dbg.status = FREQ_NO_SIGNAL;
 }
 
-// Coarse "is there any RF on HF_IN right now?" probe. IRQs stay ENABLED: an ISR can
-// only ADD counts to a gate, so it can cause a false positive (harmless — the full
-// measurement below then reports NO_SIGNAL) but never a false negative. This lets us
-// poll cheaply during an SSB pause without ever blinding the protection loop.
-#define RF_PRESENT_MIN_HZ   1000000u   // below 160 m (1.8 MHz); anything above => RF present
-
-static bool rf_present(void)
+static freq_status_t search_step(uint32_t *freq_out)
 {
-    uint32_t m = FrequencyCounter_MeasureRaw();
-    return (m > RF_PRESENT_MIN_HZ);
-}
+    uint32_t head = freq_ring_head;
 
-#define BAND_LOCK_COUNT   7   // consecutive identical classifications required
-
-freq_status_t getFrequencyBand(uint32_t *freq_out)
-{
-    // Fail fast on silence (SSB pause / not yet keyed). No IRQ-off here.
-    if (!rf_present()) {
-        return FREQ_NO_SIGNAL;
+    // Fell behind (long main-loop pass): skip to what the ring still holds, with a
+    // margin so the ISR cannot overwrite an entry while it is being read. The skipped
+    // gap breaks pair continuity.
+    if (head - s_tail > FREQ_RING_LEN - 32u) {
+        s_tail = head - (FREQ_RING_LEN - 32u);
+        s_prev = 0;
     }
 
-    // RF is present — run the accurate measurement and vote. Track a stable lock on a
-    // known band AND a stable "outside all bands" condition separately (decision: RF
-    // present but stably out of band => alarm).
-    char last_band[5] = {0};
-    int in_band_row = 0;
-    int oob_row = 0;
-    uint32_t last_freq = 0;
+    while (s_tail != head) {
+        uint32_t cnt = freq_ring[s_tail & (FREQ_RING_LEN - 1u)];
+        s_tail++;
 
-    for (int i = 0; i < 10; i++) {
-        uint32_t freq = FrequencyCounter_GetRobustFrequency();
-
-        if (freq == 0) {
-            // Signal vanished mid-attempt (SSB null between syllables) — let the caller
-            // retry next loop iteration rather than treating it as an out-of-band fault.
-            return FREQ_NO_SIGNAL;
+        if (cnt < FREQ_RF_MIN_CNT) {
+            s_prev = 0;
+            continue;                      // no RF in this window
         }
+        s_dbg.rf_ms++;                     // counts windows; reported in ms below
 
-        const char *band = get_band_from_frequency(freq);
+        bool pair = cnt_agree(cnt, s_prev);
+        s_prev = cnt;
+        if (!pair) {
+            continue;                      // no usable evidence in this window
+        }
+        s_dbg.pairs++;
+        s_dbg.hz = cnt * FREQ_HZ_PER_CNT;
 
-        if (strcmp(band, "unk") == 0) {
-            oob_row++;
-            in_band_row = 0;
-            if (oob_row >= BAND_LOCK_COUNT) {
-                return FREQ_OUT_OF_BAND;
-            }
+        if (s_agree != 0u && cnt_agree(cnt, s_cand)) {
+            s_agree++;
+            s_cand_sum += cnt;
         } else {
-            oob_row = 0;
-            if (in_band_row == 0 || strcmp(band, last_band) != 0) {
-                strncpy(last_band, band, sizeof(last_band) - 1);
-                last_band[sizeof(last_band) - 1] = '\0';
-                in_band_row = 1;
-            } else {
-                in_band_row++;
-            }
-            last_freq = freq;
-            if (in_band_row >= BAND_LOCK_COUNT) {
-                *freq_out = last_freq;
+            s_cand     = cnt;
+            s_cand_sum = cnt;
+            s_agree    = 1;
+        }
+
+        if (s_agree >= FREQ_LOCK_PAIRS) {
+            // Mean of the agreeing counts, in Hz (rounded): ~1 kHz resolution.
+            uint32_t hz = (uint32_t)(((uint64_t)s_cand_sum * FREQ_HZ_PER_CNT
+                                      + s_agree / 2u) / s_agree);
+            Band_t b = band_from_string(get_band_from_frequency(hz));
+            if (b != BAND_UNKNOWN) {
+                s_dbg.decide_ms = (s_tail - s_start) / FREQ_WIN_PER_MS;
+                s_dbg.hz = hz;
+                *freq_out = hz;
                 return FREQ_LOCKED;
             }
+            if (s_agree >= FREQ_OOB_PAIRS) {
+                s_dbg.decide_ms = (s_tail - s_start) / FREQ_WIN_PER_MS;
+                s_dbg.hz = hz;
+                return FREQ_OUT_OF_BAND;
+            }
         }
     }
 
-    // RF present but neither a band nor "out of band" reached the lock count — unstable.
-    return FREQ_UNSTABLE;
+    return (s_dbg.rf_ms != 0u) ? FREQ_UNSTABLE : FREQ_NO_SIGNAL;
+}
+
+freq_status_t getFrequencyBand(uint32_t seq, uint32_t *freq_out)
+{
+    if (!s_valid || seq != s_seq) {
+        search_reset(seq);
+    }
+    freq_status_t st = search_step(freq_out);
+    s_dbg.status = st;
+    if (st == FREQ_LOCKED || st == FREQ_OUT_OF_BAND) {
+        s_valid = false;                   // decided: the next call starts afresh
+    }
+    return st;
+}
+
+void freq_debug_get(freq_debug_t *out)
+{
+    *out = s_dbg;
+    out->rf_ms = s_dbg.rf_ms / FREQ_WIN_PER_MS;   // windows -> ms
 }
