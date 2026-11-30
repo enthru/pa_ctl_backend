@@ -165,11 +165,9 @@ static bool fwd_above = false;  // edge detection for forward_power > 100W
 // operation never approaches them.
 #define KEYUP_BLANK_COUNT 2500   // 2500 * 20us = 50ms
 static uint32_t keyup_blank = 0;
-// Checks that compare current against RF power use the long CUR_LAG_CONFIRM_COUNT -> 16-bit.
+// no_output uses the long CUR_LAG_CONFIRM_COUNT -> 16-bit.
 static uint16_t cnt_noout  = 0;
-static uint16_t cnt_curlow = 0;
 static uint8_t cnt_voltlow = 0;
-static uint16_t cnt_effhigh = 0;
 
 #define NOOUT_FWD_MAX    5.0f    // "no output": forward power below this (W) ...
 #define NOOUT_CUR_MIN    2.0f    // ... while DC current exceeds this (A)          -> fault
@@ -177,17 +175,96 @@ static uint16_t cnt_effhigh = 0;
 #define TX_VOLT_MIN     30.0f    // transmitting but supply reads below this (V)   -> V sensor / rail
 #define COEFF_MAX_PCT   90.0f    // efficiency above this is physically impossible -> under-read
 
-// Checks that compare the DC current against RF power (no_output, cur_sensor, eff_high) must
-// hold for 300 ms (15000 * 20 us), not SENSOR_TRIGGER_COUNT. The ACS current sensor responds
-// with different dynamics than the FWD/REV coupler detectors, so whenever RF stops while PTT is
-// still held (the exciter drops its carrier a few ms before releasing PTT, SSB/CW pauses) the
-// two disagree for a few ms: power ~0 while current is still decaying -> false no_output, and
-// during the decay itself the current reading can fall faster than the forward-power reading
-// -> apparent efficiency > 90 % -> false eff_high on efficient bands. Both were seen at every
-// PTT release on real hardware (not at key-up). The faults these
-// target (bias runaway, dead FWD detector, shorted device, dead/under-reading current sensor)
-// are persistent; a dangerous current is still cut by max_current in 60 us.
+// no_output compares the DC current against RF power, so it must hold for 300 ms
+// (15000 * 20 us), not SENSOR_TRIGGER_COUNT. The ACS current sensor responds with different
+// dynamics than the FWD/REV coupler detectors, so whenever RF stops while PTT is still held
+// (the exciter drops its carrier a few ms before releasing PTT, SSB/CW pauses) the two
+// disagree for a few ms: power ~0 while current is still decaying -> false no_output (seen at
+// every PTT release on real hardware). The faults it targets (bias runaway, dead FWD
+// detector, shorted device) are persistent; a dangerous current is still cut by max_current
+// in 60 us. cur_sensor / eff_high moved to the windowed checks below.
 #define CUR_LAG_CONFIRM_COUNT  15000u
+
+// ---- SWR at relay make ----
+// The PA relay always closes under the exciter's RF (autoband needs it to find the band), so
+// RF reaches the coupler 9.4-11.5 ms after PTT_RELAY is commanded. At that instant a short
+// reflection burst appears — rev/fwd 0.15-0.27 (SWR 2.2-3.1), decaying below 0.1 within ~0.3 ms
+// (measured over SWD 2026-11-30; rare, any band). With the normal 3-sample (60 us)
+// confirmation it falsely trips "swr". For RELAY_SETTLE_TICKS after the relay command a
+// moderate mismatch must therefore persist SWR_SETTLE_CONFIRM ticks (1 ms, ~3x the burst);
+// a severe one (rev/fwd > SWR_HARD_RATIO, SWR > ~5.8 — open / shorted antenna gives 0.8-1.0)
+// still trips on the normal 60 us count. MRFE6VP61K25H is rated 65:1 at full power, so 1 ms
+// of moderate mismatch is harmless. Outside the window the check is unchanged.
+#define RELAY_SETTLE_TICKS   1000u   // 20 ms after the relay command
+#define SWR_SETTLE_CONFIRM   50u     // 1 ms
+#define SWR_HARD_RATIO       0.5f    // rev/fwd power ratio
+static uint16_t relay_settle = 0;
+static uint16_t cnt_swr_settle = 0;
+
+// ---- Windowed efficiency / sensor checks (SSB-capable) ----
+// The per-sample checks gated on forward > 100 W never run on SSB voice: the envelope crosses
+// 100 W every few ms and each crossing re-arms the 50 ms blank (measured: 0 checked ticks in
+// hundreds of voice windows). These run on 100 ms windows of relay-closed time instead:
+//  coeff      — sum(fwd)/sum(dc) over ticks with psu_power > COEFF_WIN_DC_MIN only, evaluated
+//               when such ticks add up to >= COEFF_WIN_MIN_TICKS. Gated on DC input, not on
+//               forward power, so a fault that kills the output does not switch the check off.
+//               Healthy SSB minimum measured 22 % (80 m), carrier 57-59 %; a wrong/broken LPF
+//               gives a few %. COEFF_WIN_BAD windows in a row (no-data windows are neutral).
+//  cur_sensor — window with real output (peak fwd > 100 W) but peak current < LOAD_CUR_MIN.
+//  eff_high   — sum(fwd - rev)/sum(dc) over the whole window > COEFF_MAX_PCT (average
+//               efficiency can never exceed the peak one, so any envelope is safe; measured
+//               max 75.5 %). Energy sums are immune to the ACS lag (~3 ms) except at the edges.
+#define WIN_TICKS            5000u   // 100 ms
+#define COEFF_WIN_DC_MIN     600.0f  // W of DC input: PA clearly driven
+#define COEFF_WIN_MIN_TICKS  50u     // >= 1 ms of such ticks in the window
+#define COEFF_WIN_FLOOR_PCT  12.0f
+#define COEFF_WIN_BAD        2u
+#define SENSOR_WIN_BAD       3u
+static uint16_t win_n = 0, win_ng = 0;
+static float win_fwd_g = 0.0f, win_dc_g = 0.0f, win_net = 0.0f, win_dc = 0.0f;
+static float win_pk_fwd = 0.0f, win_pk_cur = 0.0f;
+static uint8_t win_bad_coeff = 0, win_bad_cur = 0, win_bad_effhigh = 0;
+
+static inline void win_reset(void) {
+    win_n = 0; win_ng = 0;
+    win_fwd_g = win_dc_g = win_net = win_dc = 0.0f;
+    win_pk_fwd = win_pk_cur = 0.0f;
+}
+
+static void win_evaluate(void) {
+    if (win_ng >= COEFF_WIN_MIN_TICKS) {
+        if (win_fwd_g * 100.0f < COEFF_WIN_FLOOR_PCT * win_dc_g) {
+            if (++win_bad_coeff >= COEFF_WIN_BAD) {
+                win_bad_coeff = 0;
+                trigger_alarm();
+                strcpy(alert_reason, "coeff");
+            }
+        } else {
+            win_bad_coeff = 0;
+        }
+    }
+    if (win_pk_fwd > 100.0f) {
+        if (win_pk_cur < LOAD_CUR_MIN) {
+            win_bad_effhigh = 0;   // dead ACS: cur_sensor is the specific reason
+            if (++win_bad_cur >= SENSOR_WIN_BAD) {
+                win_bad_cur = 0;
+                trigger_alarm();
+                strcpy(alert_reason, "cur_sensor");
+            }
+        } else {
+            win_bad_cur = 0;
+            if (win_net * 100.0f > COEFF_MAX_PCT * win_dc) {
+                if (++win_bad_effhigh >= SENSOR_WIN_BAD) {
+                    win_bad_effhigh = 0;
+                    trigger_alarm();
+                    strcpy(alert_reason, "eff_high");
+                }
+            } else {
+                win_bad_effhigh = 0;
+            }
+        }
+    }
+}
 
 #define CHECK_CUR_LAG(cond, counter, reason)         \
     if (cond) {                                      \
@@ -362,10 +439,31 @@ void process_data(void) {
             // offset / noise floor makes the ratio meaningless and would false-trip.
             // rev/fwd > thresh  ⟺  rev > thresh*fwd  (fwd > 0 here). Multiply instead
             // of divide — one VDIV.F32 (~14 non-pipelined cycles) off the 50 kHz path.
-            CHECK_PROT(reverse_power, swr_thresh_ratio_sq * forward_power, cnt_swr, "swr")
+            // Inside the relay-make settle window the fast 60 us path only fires on a severe
+            // mismatch (rev/fwd > SWR_HARD_RATIO); a moderate one has to persist 1 ms.
+            float swr_lim = swr_thresh_ratio_sq * forward_power;
+            float fast_lim = swr_lim;
+            if (relay_settle > 0) {
+                float hard_lim = SWR_HARD_RATIO * forward_power;
+                if (hard_lim > fast_lim) fast_lim = hard_lim;
+                if (reverse_power > swr_lim) {
+                    if (++cnt_swr_settle >= SWR_SETTLE_CONFIRM) {
+                        cnt_swr_settle = 0;
+                        trigger_alarm();
+                        strcpy(alert_reason, "swr");
+                    }
+                } else {
+                    cnt_swr_settle = 0;
+                }
+            } else {
+                cnt_swr_settle = 0;
+            }
+            CHECK_PROT(reverse_power, fast_lim, cnt_swr, "swr")
         } else {
             cnt_swr = 0;
+            cnt_swr_settle = 0;
         }
+        if (relay_settle > 0) relay_settle--;
         CHECK_PROT(voltage,     max_voltage,      cnt_volt, "voltage")
         CHECK_PROT(current,     max_current,      cnt_cur,  "current")
         CHECK_PROT(input_power, max_input_power,  cnt_inp,  "ipower")
@@ -379,11 +477,10 @@ void process_data(void) {
             strcpy(alert_reason, "plate_temp");
         }
 
-        // Gate on REAL OUTPUT (forward > 100 W), NOT on psu_power. The dead-sensor checks
-        // below target faults that collapse psu_power (= voltage*current) to ~0 — a dead
-        // ACS reading ~0 A, a dead V sensor reading ~0 V. Gating them on psu_power > 1.0f
-        // would skip this whole block in exactly those cases and the fault would go
-        // undetected. psu_power validity is applied only to the generic КПД floor below.
+        // Fast per-sample efficiency floor (min_coeff) — effective on a steady carrier
+        // (tune/CW/digital). On SSB voice the 100 W gate flaps and the blank keeps re-arming,
+        // so this one practically never runs there; the windowed coeff (win_evaluate) covers
+        // voice. Only meaningful when the DC measurement is valid (psu_power > 1).
         if (ptt && !delay_active && forward_power > 100.0f) {
             if (!fwd_above) {
                 fwd_above = true;
@@ -391,39 +488,19 @@ void process_data(void) {
             }
             if (coeff_blank > 0) {
                 coeff_blank--;
-                cnt_coeff = 0; cnt_curlow = 0; cnt_voltlow = 0; cnt_effhigh = 0;
-            } else {
-                // Efficiency floor — existing КПД protection. Only meaningful when the DC
-                // measurement is valid (psu_power > 1); when it has collapsed, the specific
-                // dead-sensor checks below raise cur_sensor/volt_sensor instead of a vague
-                // "coeff", so keep this one gated.
-                if (psu_power > 1.0f && coeff < (float)min_coeff) {
-                    if (++cnt_coeff >= PROT_TRIGGER_COUNT) {
-                        cnt_coeff = 0;
-                        trigger_alarm();
-                        strcpy(alert_reason, "coeff");
-                    }
-                } else {
+                cnt_coeff = 0;
+            } else if (psu_power > 1.0f && coeff < (float)min_coeff) {
+                if (++cnt_coeff >= PROT_TRIGGER_COUNT) {
                     cnt_coeff = 0;
+                    trigger_alarm();
+                    strcpy(alert_reason, "coeff");
                 }
-                // Sensor plausibility while producing real output:
-                //   cur_sensor  — real forward power but ~no DC current  -> ACS dead
-                //   volt_sensor — transmitting but supply reads dead      -> V sensor / rail
-                //   eff_high    — impossibly high efficiency              -> current/voltage under-read
-                // eff_high uses NET power (fwd - rev), not coeff: only the power that passes
-                // the coupler is bounded by DC input (P_dc = heat + (fwd - rev)). fwd alone
-                // also carries the wave bouncing between antenna and PA output, so under a
-                // mismatch fwd/P_dc can exceed the limit with healthy sensors. Matched load:
-                // rev ~ 0, identical to coeff. Multiply instead of divide (psu_power > 1).
-                CHECK_CUR_LAG(current < LOAD_CUR_MIN, cnt_curlow,  "cur_sensor")
-                CHECK_SENSOR(voltage < TX_VOLT_MIN,   cnt_voltlow, "volt_sensor")
-                CHECK_CUR_LAG(psu_power > 1.0f &&
-                              (forward_power - reverse_power) * 100.0f > COEFF_MAX_PCT * psu_power,
-                              cnt_effhigh, "eff_high")
+            } else {
+                cnt_coeff = 0;
             }
         } else {
             fwd_above = false;
-            cnt_coeff = 0; cnt_curlow = 0; cnt_voltlow = 0; cnt_effhigh = 0;
+            cnt_coeff = 0;
         }
 
         // "Current without RF output" — cause-agnostic hard fault: a dead FWD detector, a
@@ -436,12 +513,37 @@ void process_data(void) {
             if (keyup_blank > 0) {
                 keyup_blank--;
                 cnt_noout = 0;
+                cnt_voltlow = 0;
             } else {
                 CHECK_CUR_LAG(forward_power < NOOUT_FWD_MAX && current > NOOUT_CUR_MIN,
                               cnt_noout, "no_output")
+                // Real output but the supply reads dead -> V sensor / rail. Gated on the
+                // output, NOT on psu_power (a dead sensor collapses psu_power); only the
+                // key-up blank applies, so it is not starved on SSB.
+                CHECK_SENSOR(forward_power > 100.0f && voltage < TX_VOLT_MIN,
+                             cnt_voltlow, "volt_sensor")
+            }
+
+            // Windowed coeff / cur_sensor / eff_high (see win_evaluate). Accumulated over
+            // all relay-closed time; a window cut by PTT release is discarded.
+            win_n++;
+            if (psu_power > COEFF_WIN_DC_MIN) {
+                win_fwd_g += forward_power;
+                win_dc_g  += psu_power;
+                win_ng++;
+            }
+            win_net += forward_power - reverse_power;
+            win_dc  += psu_power;
+            if (forward_power > win_pk_fwd) win_pk_fwd = forward_power;
+            if (current > win_pk_cur) win_pk_cur = current;
+            if (win_n >= WIN_TICKS) {
+                win_evaluate();
+                win_reset();
             }
         } else {
             cnt_noout = 0;
+            cnt_voltlow = 0;
+            win_reset();
         }
     }
 
@@ -482,6 +584,10 @@ void process_data(void) {
                     delay_active = false;
                     coeff_blank = COEFF_BLANK_COUNT;
                     keyup_blank = KEYUP_BLANK_COUNT;
+                    relay_settle = RELAY_SETTLE_TICKS;
+                    cnt_swr_settle = 0;
+                    win_reset();
+                    win_bad_coeff = win_bad_cur = win_bad_effhigh = 0;
                     ptt_gpio_active = true;
                     HAL_GPIO_WritePin(PTT_OUT_GPIO_Port, PTT_OUT_Pin, GPIO_PIN_SET);
                     HAL_GPIO_WritePin(PTT_RELAY_GPIO_Port, PTT_RELAY_Pin, GPIO_PIN_SET);

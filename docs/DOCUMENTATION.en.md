@@ -277,7 +277,7 @@ tick, the reason of the last one evaluated is reported.
 
 | `alert_reason` | Condition | Confirmation | Active when |
 |---|---|---|---|
-| `swr` | `P_rev > ((max_swr−1)/(max_swr+1))² × P_fwd` | 3 samples (60 µs) | `P_fwd ≥ swr_min_power` |
+| `swr` | `P_rev > ((max_swr−1)/(max_swr+1))² × P_fwd` | 3 samples (60 µs); first 20 ms after relay command: 1 ms unless `P_rev > 0.5 × P_fwd` | `P_fwd ≥ swr_min_power` |
 | `current` | `current > max_current` | 3 samples | always* |
 | `voltage` | `voltage > max_voltage` | 3 samples | always* |
 | `ipower` | `input_power > max_input_power` | 3 samples | always* |
@@ -285,10 +285,11 @@ tick, the reason of the last one evaluated is reported.
 | `water_temp` | `water_temp > max_water_temp` | immediate | always* |
 | `band` | current band is unknown | immediate | always* |
 | `adc` | ADC overrun (conversions stopped) | immediate | always* |
-| `coeff` | efficiency `< min_coeff` | 3 samples | TX, relay closed, `P_fwd > 100 W`, after 50 ms blank, `psu_power > 1 W` |
-| `cur_sensor` | `current < 2 A` | 300 ms | TX, relay closed, `P_fwd > 100 W`, after 50 ms blank |
-| `volt_sensor` | `voltage < 30 V` | 10 samples (200 µs) | same as above |
-| `eff_high` | `(P_fwd − P_rev) / psu_power > 90 %` | 300 ms | same as above, `psu_power > 1 W` |
+| `coeff` (fast) | efficiency `< min_coeff` | 3 samples | TX, relay closed, `P_fwd > 100 W`, after 50 ms blank, `psu_power > 1 W` |
+| `coeff` (window) | `ΣP_fwd / ΣP_dc < 12 %` over ticks with `P_dc > 600 W` | 2 windows of 100 ms | TX, relay closed, ≥ 1 ms of such ticks in the window |
+| `cur_sensor` | peak `current < 2 A` in a window | 3 windows of 100 ms | TX, relay closed, window peak `P_fwd > 100 W` |
+| `volt_sensor` | `voltage < 30 V` | 10 samples (200 µs) | TX, relay closed, `P_fwd > 100 W`, after 50 ms key-up blank |
+| `eff_high` | `Σ(P_fwd − P_rev) / ΣP_dc > 90 %` over a window | 3 windows of 100 ms | same as `cur_sensor`, window peak `current ≥ 2 A` |
 | `no_output` | `P_fwd < 5 W` and `current > 2 A` | 300 ms | TX, relay closed, after 50 ms blank |
 | `plate_sensor` / `water_sensor` | no good reading for 15 s | — | always* (main loop) |
 | `wrong_band` | autoband off, measured band ≠ selected band | pair lock | key-up band check |
@@ -315,6 +316,15 @@ Below that the REV detector offset / noise floor dominates the ratio and would t
 falsely at key-up and in quiet SSB passages. The counter is reset whenever power is below the
 gate.
 
+**Relay make.** The output relay always closes under the exciter's RF (the band check needs
+it). RF reaches the coupler 9.4…11.5 ms after the relay command, and at that instant a short
+reflection burst can appear on any band — measured `P_rev/P_fwd` 0.15…0.27 (SWR 2.2…3.1),
+decaying below 0.1 within ~0.3 ms — which used to trip `swr` falsely now and then. For the
+first **20 ms after the relay command** a moderate mismatch must therefore persist **1 ms**
+(≈ 3× the burst). A severe one (`P_rev > 0.5 × P_fwd`, SWR > ~5.8; an open or shorted antenna
+gives 0.8…1.0) still trips on the normal 3 samples. The MRFE6VP61K25H is rated for 65:1 at
+full power, so 1 ms of moderate mismatch is harmless. Outside the window nothing changes.
+
 ### 6.4 Temperature limits
 
 `plate_temp > max_plate_temp` or `water_temp > max_water_temp` trips immediately (the values
@@ -333,14 +343,27 @@ themselves change only on a validated sensor reading, every ~1.8 s, see section 
 ### 6.6 Efficiency (`coeff`)
 
 `coeff = P_fwd / P_dc`. A broken LPF, a wrong-band LPF or a damaged output stage makes the
-transistors draw DC while little RF gets through → low efficiency → alarm `coeff` when below
-`min_coeff` (default 50 %, settable 30…90 %) for 3 samples. This is the backstop for the
-band interlock.
+transistors draw DC while little RF gets through → low efficiency → alarm `coeff`. This is the
+backstop for the band interlock. Two checks raise it:
+
+**Fast (per sample)** — below `min_coeff` (default 50 %, settable 30…90 %) for 3 samples.
+Effective on a steady carrier (tune, CW, digital modes). On SSB voice its 100 W gate flaps on
+every syllable and the 50 ms blank keeps re-arming, so it practically never runs there.
+
+**Windowed (SSB-capable)** — over each 100 ms of relay-closed time, the sums `ΣP_fwd` and
+`ΣP_dc` are taken **only over samples where the PA draws more than 600 W DC**. If such samples
+add up to ≥ 1 ms and `ΣP_fwd / ΣP_dc < 12 %` in 2 such windows in a row → `coeff`. Windows
+without enough driven samples (pauses) are neutral. Sums of energy are not affected by the
+current sensor's lag (~3 ms) or by the envelope shape, and the gate is on DC input rather than
+on output, so a fault that collapses the output does not switch the check off. Measured
+healthy minimum on SSB: 22 % (80 m), 25 % (17 m), 27 % (30 m), 43 % (10 m); carrier 57…59 %; a
+wrong or broken LPF gives a few %. The 12 % floor and the 600 W gate are compile-time
+constants (`COEFF_WIN_*` in `process_data.c`).
 
 Reflected power is not subtracted: antenna mismatch is the SWR check's job, and should not
 push efficiency down as well.
 
-Gating:
+Fast-check gating:
 - only during TX with the relay closed and `P_fwd > 100 W` (at low power efficiency is
   meaningless);
 - a **50 ms blank** after the relay closes and every time `P_fwd` rises through 100 W (bias,
@@ -351,17 +374,19 @@ Gating:
 ### 6.7 Sensor plausibility checks
 
 These detect a **dead or lying sensor**, which would otherwise disable other protections
-without any symptom. They share the `P_fwd > 100 W` gate and 50 ms blank of the efficiency
-check (except `no_output`), use their own counters and never delay the main checks.
+without any symptom. They use their own counters and never delay the main checks.
+`cur_sensor` and `eff_high` run on the same 100 ms windows as the windowed `coeff`, so they
+work on SSB; `volt_sensor` and `no_output` are per-sample after the 50 ms key-up blank only.
 
-They are gated on real output (`P_fwd > 100 W`), *not* on `P_dc`: a dead current or voltage
-sensor makes `P_dc ≈ 0`, and a gate on `P_dc` would skip exactly the case to be caught.
+They are gated on real output (`P_fwd > 100 W`, for the window checks: window peak), *not* on
+`P_dc`: a dead current or voltage sensor makes `P_dc ≈ 0`, and a gate on `P_dc` would skip
+exactly the case to be caught.
 
 | Reason | Fault it catches | Why the confirmation time |
 |---|---|---|
-| `cur_sensor` | real RF output but `current < 2 A` → ACS sensor dead / disconnected | 300 ms: the ACS sensor lags the RF detectors, at every PTT release the current reading lingers or drops at a different rate |
+| `cur_sensor` | window with real RF output but peak `current < 2 A` → ACS sensor dead / disconnected | 3 windows (300 ms); measured healthy peak in such windows ≥ 8 A |
 | `volt_sensor` | transmitting but `voltage < 30 V` → voltage sensor dead or supply collapsed | 10 samples (200 µs): no lag problem |
-| `eff_high` | net efficiency `(P_fwd − P_rev)/P_dc > 90 %` — physically impossible, so current or voltage reads low | 300 ms: same ACS lag (during decay the current can read low against power) |
+| `eff_high` | net efficiency over a window `Σ(P_fwd − P_rev)/ΣP_dc > 90 %` — physically impossible (average efficiency never exceeds the peak one), so current or voltage reads low | 3 windows (300 ms); energy sums are immune to the ACS lag; measured max 75.5 % (10 m carrier). Skipped when `cur_sensor` applies |
 | `no_output` | `current > 2 A` but `P_fwd < 5 W` during TX → dead FWD detector, transistor conducting without RF (bias / thermal runaway), shorted output device | 300 ms: exciter drops RF a few ms before releasing PTT while the current reading decays; own 50 ms settle after relay close |
 
 `eff_high` uses net power `P_fwd − P_rev`: only the power that leaves through the coupler is
@@ -724,9 +749,9 @@ frontend.
 
 - **REV detector failing low is not detected** (6.7).
 - **12 m and 10 m share one LPF** (BCD code 8).
-- **Efficiency and sensor checks are partly blind on SSB**: the 50 ms blank re-arms every
-  time forward power rises through 100 W, i.e. on every syllable. Over-limit checks (SWR,
-  current, voltage, drive) are not affected.
+- **Windowed efficiency threshold is fixed** (12 % over `P_dc > 600 W`), chosen from healthy
+  measurements only: a real wrong-LPF fault cannot be staged with protection on (the band
+  interlock blocks it).
 - **Temperature protection is slow by nature**: a new reading every ~1.8 s, sensor-loss
   detection after 15 s.
 - **HF_IN sensitivity**: on quiet SSB the band lock may take until a louder syllable; the
