@@ -219,16 +219,25 @@ int main(void)
   /* USER CODE BEGIN 2 */
   adc_start();
 
-  // Interrupt priorities (group 4 = 4 preempt bits, 0 sub). The 50 kHz protection
-  // loop (TIM5) MUST be able to preempt everything else so its sampling jitter stays
-  // bounded — this is a kW amplifier and protection latency is safety-critical.
-  //   0 = TIM5 (protection)          highest
-  //   1 = TIM9/TIM12 (One-Wire bit timing)
+  // Interrupt priorities (group 4 = 4 preempt bits, 0 sub).
+  //   0 = TIM9/TIM12 (One-Wire bit timing)  highest
+  //   1 = TIM5 (50 kHz protection)
   //   2 = UART / RX-DMA / TIM4 (telemetry & command housekeeping)
   //   3 = ADC DMA (error only)
-  HAL_NVIC_SetPriority(TIM5_IRQn,            0, 0);
-  HAL_NVIC_SetPriority(TIM1_BRK_TIM9_IRQn,   1, 0);
-  HAL_NVIC_SetPriority(TIM8_BRK_TIM12_IRQn,  1, 0);
+  // One-Wire sits ABOVE protection: its slot edges are driven from the TIM9/TIM12 ISRs and
+  // must land within ~1 us. With TIM5 on top, process_data() (~5 us) preempted them and
+  // shifted the edges by its whole duration — measured over SWD (DWT): read-slot sample up
+  // to 16.9 us after the fall (spec < 15), read low 0.5-10 us, write-1 low up to 15.8 us;
+  // the water sensor (long cable, slow rise) then read '1' bits as '0' -> CRC failures in
+  // ~half of its reads and false water_sensor / plate_sensor alarms. With One-Wire on top
+  // all slots stay within +-0.5 us and the CRC failures are gone. Cost to protection: the
+  // One-Wire ISR body is <= 2 us and only runs during a transfer (a few ms every ~0.9 s),
+  // so a protection tick is delayed by at most ~4 us (both buses back to back) — no tick
+  // is lost (period 20 us) and it is negligible against the 60 us trip confirmation and
+  // the 200 us EMA. Keep the One-Wire ISRs this short.
+  HAL_NVIC_SetPriority(TIM1_BRK_TIM9_IRQn,   0, 0);
+  HAL_NVIC_SetPriority(TIM8_BRK_TIM12_IRQn,  0, 0);
+  HAL_NVIC_SetPriority(TIM5_IRQn,            1, 0);
   HAL_NVIC_SetPriority(USART3_IRQn,          2, 0);
   HAL_NVIC_SetPriority(DMA1_Stream1_IRQn,    2, 0);
   HAL_NVIC_SetPriority(TIM4_IRQn,            2, 0);

@@ -52,9 +52,9 @@ Design principles:
 
 - **Fail safe.** Any doubt about a measurement (dead sensor, frozen ADC, stale temperature,
   unknown band) is an alarm, not a guess.
-- **Protection first.** The protection loop has the highest interrupt priority, never waits
-  for anything and nothing in the firmware masks interrupts for longer than a few
-  instructions.
+- **Protection first.** The protection loop is preempted only by the ≤ 2 µs 1-Wire bit
+  interrupts, never waits for anything, and nothing in the firmware masks interrupts for
+  longer than a few instructions.
 - **No RF into the wrong filter.** Full drive is held off on every key-up until the exciter
   frequency has been verified against the selected LPF.
 
@@ -119,14 +119,25 @@ Design principles:
 
 | Priority | IRQ | Why |
 |---|---|---|
-| 0 (highest) | TIM5 | protection — must preempt everything |
-| 1 | TIM9, TIM12 | 1-Wire bit timing (µs accuracy) |
+| 0 (highest) | TIM9, TIM12 | 1-Wire bit timing (µs accuracy) |
+| 1 | TIM5 | protection |
 | 2 | USART3, its RX DMA, TIM4 | housekeeping |
 | 3 | ADC DMA | error interrupt only |
 
 `TIM5_IRQHandler` is a bare handler: it clears the update flag and calls `process_data()`
 directly (no HAL dispatch), to keep the 50 000 entries/s cheap and jitter-free. TIM9/TIM12 do
 the same for the 1-Wire driver.
+
+1-Wire is above protection on purpose. The 1-Wire slot edges are driven from the TIM9/TIM12
+interrupts and must land within ~1 µs. When TIM5 was on top, `process_data()` (~5 µs)
+delayed them by its whole duration: measured read-slot sampling up to 16.9 µs after the
+falling edge (spec < 15 µs), read-low pulses of 0.5…10 µs, write-1 low up to 15.8 µs. The water
+sensor (long cable, slow rise) then read `1` bits as `0`, failing about half of its reads and
+causing false `water_sensor` / `plate_sensor` alarms. With 1-Wire on top every slot stays
+within ±0.5 µs and the CRC failures are gone. The 1-Wire interrupt body takes ≤ 2 µs and runs
+only during a transfer (a few ms every ~0.9 s), so a protection tick is delayed by at most
+~4 µs — no tick is lost (20 µs period), and this is negligible next to the 60 µs trip
+confirmation and the 200 µs filter.
 
 ### Data flow
 
