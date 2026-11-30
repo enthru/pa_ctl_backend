@@ -21,4 +21,15 @@ void process_data_restart_keyup_delay(void);
 // Compute SWR from current power values — call at telemetry rate, not in ISR
 float process_data_get_swr(void);
 
+// Telemetry PEP since the last call; resets the hold. Main loop, once per telemetry frame.
+typedef struct {
+    float fwd;   // peak forward power
+    float rev;   // reverse power at the fwd-peak tick
+    float inp;   // peak input (drive) power
+    float cur;   // peak DC current
+    float volt;  // supply voltage at the current-peak tick
+} tel_peaks_t;
+void process_data_take_peaks(tel_peaks_t *pk);
+float process_data_swr_of(float fwd, float rev);
+
 #endif

@@ -552,12 +552,12 @@ objects are not interpreted, key names must be unique within a packet.
 
 | Field | Unit | Meaning |
 |---|---|---|
-| `fwd`, `ref` | W | forward / reflected output power |
-| `trxfwd` | W | exciter (input) power |
-| `swr` | — | SWR |
-| `current`, `voltage` | A, V | supply |
+| `fwd`, `ref` | W | **peak** (PEP) forward output power since the previous frame / reflected power at that same instant |
+| `trxfwd` | W | peak exciter (input) power since the previous frame |
+| `swr` | — | SWR of that `fwd`/`ref` pair |
+| `current`, `voltage` | A, V | supply: **peak** current since the previous frame / voltage at that instant |
 | `water_temp`, `plate_temp` | °C | temperatures |
-| `coeff` | % | efficiency `P_fwd / P_dc` |
+| `coeff` | % | efficiency `P_fwd / P_dc` from the frame's peak values (protection uses live values) |
 | `rsrv` | V | reserve ADC channel (debug mode only, else 0) |
 | `alarm`, `alert_reason` | — | latched alarm and its reason (section 6.2) |
 | `state` | — | `enabled` (armed) |

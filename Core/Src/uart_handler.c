@@ -72,6 +72,12 @@ void send_telemetry(void)
     char b_fwd[16], b_ref[16], b_inp[16], b_swr[16], b_current[16], b_voltage[16];
     char b_water[16], b_plate[16], b_coeff[16], b_rsrv[16];
 
+    // PEP since the last sent frame (taken in both modes so the hold always spans exactly
+    // one frame). fwd/ref/trxfwd/swr/current/voltage/coeff report these peaks; protection
+    // runs on the live values.
+    tel_peaks_t pk;
+    process_data_take_peaks(&pk);
+
     if (debug_mode) {
         // Raw ADC input voltages (volts at the MCU pin), read straight from the circular
         // DMA buffer. Nothing is added to the 50 kHz protection ISR for this: the DMA
@@ -98,15 +104,20 @@ void send_telemetry(void)
         strcpy(b_swr,   "0.0000");
         strcpy(b_coeff, "0.0000");
     } else {
-        swr = process_data_get_swr();
+        swr = process_data_swr_of(pk.fwd, pk.rev);
 
-        fmt_u3(b_fwd,     sizeof(b_fwd),     forward_power);
-        fmt_u3(b_ref,     sizeof(b_ref),     reverse_power);
-        fmt_u3(b_inp,     sizeof(b_inp),     input_power);
+        // Efficiency of the same frame: PEP over DC power at peak current (same definition
+        // as the protection's coeff — fwd / P_dc, reverse not subtracted).
+        float pk_psu   = pk.volt * pk.cur;
+        float pk_coeff = (pk_psu > 1.0f) ? (pk.fwd / pk_psu) * 100.0f : 0.0f;
+
+        fmt_u3(b_fwd,     sizeof(b_fwd),     pk.fwd);
+        fmt_u3(b_ref,     sizeof(b_ref),     pk.rev);
+        fmt_u3(b_inp,     sizeof(b_inp),     pk.inp);
         fmt_u3(b_swr,     sizeof(b_swr),     swr);
-        fmt_u3(b_current, sizeof(b_current), current);
-        fmt_u3(b_voltage, sizeof(b_voltage), voltage);
-        fmt_u3(b_coeff,   sizeof(b_coeff),   coeff);
+        fmt_u3(b_current, sizeof(b_current), pk.cur);
+        fmt_u3(b_voltage, sizeof(b_voltage), pk.volt);
+        fmt_u3(b_coeff,   sizeof(b_coeff),   pk_coeff);
         strcpy(b_rsrv, "0.000");    // reserve ADC channel is only reported in debug mode
     }
 

@@ -249,6 +249,40 @@ float process_data_get_swr(void) {
     return clamp_swr(compute_swr(forward_power, reverse_power));
 }
 
+// Telemetry peak hold (PEP). Telemetry goes out at ~2.2 Hz, but forward_power follows the
+// SSB envelope with a 200 us EMA (as protection needs) — sampling it once per frame gave a
+// random point of the voice envelope (anything from the pause floor to the syllable peak).
+// So the ISR keeps the peak forward power since the last frame, plus the reverse power seen
+// at that same tick (a coherent pair for SWR — two independent peaks need not coincide), and
+// the input-drive peak. Reporting only: the protection checks never read these.
+static float tel_fwd_pk = 0.0f;
+static float tel_rev_pk = 0.0f;
+static float tel_inp_pk = 0.0f;
+// Peak DC current over the same interval and the supply voltage at that tick (the rail sags
+// hardest at peak current). The ACS lags the FWD coupler by ms, far less than a frame, so
+// the current peak lands in the same frame as the power peak and fwd/current/coeff agree.
+static float tel_cur_pk = 0.0f;
+static float tel_volt_at_cur_pk = 0.0f;
+
+void process_data_take_peaks(tel_peaks_t *pk) {
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    pk->fwd  = tel_fwd_pk;
+    pk->rev  = tel_rev_pk;
+    pk->inp  = tel_inp_pk;
+    pk->cur  = tel_cur_pk;
+    pk->volt = tel_volt_at_cur_pk;
+    tel_fwd_pk = 0.0f;
+    tel_rev_pk = 0.0f;
+    tel_inp_pk = 0.0f;
+    tel_cur_pk = -1.0f;     // < any reading: the next tick always sets cur and volt
+    __set_PRIMASK(primask);
+}
+
+float process_data_swr_of(float fwd, float rev) {
+    return clamp_swr(compute_swr(fwd, rev));
+}
+
 void process_data(void) {
     // HF_IN edge count latched first thing: fixed ISR-entry latency -> jitter-free 100 us
     // windows. A single load; the store into the ring happens after the protection below.
@@ -285,6 +319,17 @@ void process_data(void) {
     if (reverse_power < 0.1f) reverse_power = 0.0f;
     if (input_power   < 0.1f) input_power   = 0.0f;
     if (input_power > 100.0f) input_power   = 100.0f;
+
+    // Telemetry PEP hold (reporting only, see process_data_take_peaks()).
+    if (forward_power > tel_fwd_pk) {
+        tel_fwd_pk = forward_power;
+        tel_rev_pk = reverse_power;
+    }
+    if (input_power > tel_inp_pk) tel_inp_pk = input_power;
+    if (current > tel_cur_pk) {
+        tel_cur_pk = current;
+        tel_volt_at_cur_pk = voltage;
+    }
 
     // Amplifier efficiency = RF forward out / DC in. reverse_power is deliberately NOT
     // subtracted: coeff measures the PA+LPF path (a broken or wrong-band LPF makes the PA
