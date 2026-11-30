@@ -411,9 +411,11 @@ Counts from every PTT rising edge (pin or `force_ptt`). If PTT is still held aft
 ### 6.11 Alarm reset
 
 1. Wait ≥ 1 s after the alarm (earlier requests are ignored).
-2. Send `{"state":{"alarm":false}}`. For a `band` alarm, the band is reset to `default_band`.
+2. Send `{"state":{"alarm_reset":true}}`. For a `band` alarm, the band is reset to `default_band`.
+   A plain `"alarm"` key is ignored, so an ordinary state packet (band, enable, PTT) can never
+   clear an alarm by accident.
 3. Send `{"state":{"enabled":true}}` in a **separate** packet (inside one packet `enabled` is
-   evaluated before `alarm`, so it is still refused there).
+   evaluated before `alarm_reset`, so it is still refused there).
 
 If the cause persists (dead sensor, overheated, band still unknown…), the alarm trips again
 immediately.
@@ -598,7 +600,7 @@ All keys optional.
 | `band` | select LPF band; only known band names; an actual change is refused while `ptt` |
 | `enabled` | arm / disarm; only when no alarm and after startup |
 | `protection_enabled` | protections on / off (RAM only) |
-| `alarm` | `false` resets the alarm (≥ 1 s after it was raised) |
+| `alarm_reset` | `true` resets the alarm (≥ 1 s after it was raised); send only on an explicit operator reset. `alarm` is ignored |
 | `debug` | debug telemetry on / off (RAM only) |
 | `pwm_pump`, `pwm_cooler` | manual duty 1…100 %, only when auto mode is off |
 | `auto_pwm_pump`, `auto_pwm_fan` | currently always forces auto mode on |

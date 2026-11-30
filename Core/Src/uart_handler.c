@@ -514,17 +514,21 @@ static void process_state(const char *json) {
     	debug_mode = parse_bool(value);
     }
 
-    if (extract_json_value(json, "alarm", value, sizeof(value))) {
-    	if (alarm) {
-    		if (HAL_GetTick() - alarm_time >= 1000) {
-    			if (strcmp(alert_reason, "band") == 0) {
-    				strcpy(current_band, default_band);
-    				current_band_id = band_from_string(current_band);
-    				set_band_gpio(current_band);
-    				process_data_on_band_change();
-    			}
-    			alarm = parse_bool(value);
+    // Alarm reset is an explicit one-shot "alarm_reset":true, sent only by the operator's
+    // reset action. A plain "alarm" key is ignored: the frontend used to put "alarm":false
+    // into EVERY state packet, so any band change / Enable / PTT silently cleared an alarm
+    // the operator had not even read. The reset does not re-enable the amp (enabled was
+    // cleared by trigger_alarm and an "enabled" key in the same packet is still refused,
+    // it is parsed above while alarm is set) and is refused for 1 s after the trip.
+    if (extract_json_value(json, "alarm_reset", value, sizeof(value)) && parse_bool(value)) {
+    	if (alarm && HAL_GetTick() - alarm_time >= 1000) {
+    		if (strcmp(alert_reason, "band") == 0) {
+    			strcpy(current_band, default_band);
+    			current_band_id = band_from_string(current_band);
+    			set_band_gpio(current_band);
+    			process_data_on_band_change();
     		}
+    		alarm = false;
     	}
     }
 
