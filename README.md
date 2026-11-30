@@ -4,6 +4,8 @@ It's working regardless any other devices, but to change settings and control st
 <br> 
 Project is in alfa state and still under development.
 
+Documentation: [English](docs/DOCUMENTATION.en.md) · [Русский](docs/DOCUMENTATION.ru.md) — architecture, protections, band detection, UART protocol, settings, calibration.
+
 Hardware - https://oshwlab.com/enthru/pa_ctl <br>
 Frontend - https://github.com/enthru/pa_ctl_frontend
 
