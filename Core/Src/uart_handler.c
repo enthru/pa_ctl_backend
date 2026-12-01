@@ -514,12 +514,12 @@ static void process_state(const char *json) {
     }
 
     // Switching protection ON is accepted at any time, also while keyed: it only adds
-    // checks (process_data() starts them from clean counters). Switching it OFF while
-    // keyed is refused — the frontend never offers that, and a stale flag in an unrelated
-    // state packet must not strip the protection from a transmitting amplifier.
+    // checks (process_data() starts them from clean counters). Switching it OFF is refused
+    // while the amp is enabled or keyed (only in standby, as before) — and a stale flag in
+    // an unrelated state packet must not strip the protection from an armed amplifier.
     if (extract_json_value(json, "protection_enabled", value, sizeof(value))) {
     	bool on = parse_bool(value);
-    	if (on || !ptt) {
+    	if (on || (!enabled && !ptt)) {
     		protection_enabled = on;
     	}
     }

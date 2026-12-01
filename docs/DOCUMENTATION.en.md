@@ -226,7 +226,7 @@ capped at 100 W.
 |---|---|---|
 | `startup_complete` | main loop, 2 s after boot | before it nothing can be armed and protections are idle |
 | `enabled` | frontend (`{"state":{"enabled":true}}`) | amplifier armed; accepted only when no alarm and after startup; cleared by every alarm |
-| `protection_enabled` | frontend | protections on (default **on**, RAM-only — every reset turns it back on). Switching **on** is accepted in any state, also while keyed; switching **off** is refused while `ptt` |
+| `protection_enabled` | frontend | protections on (default **on**, RAM-only — every reset turns it back on). Switching **on** is accepted in any state, also while keyed; switching **off** is refused while `enabled` or `ptt` |
 | `alarm` | any protection | latched until reset by the frontend |
 | `ptt` | ISR | PTT request is active and allowed (shown in telemetry; may be true before the relay closes) |
 | `autoband` | setting | LPF follows the measured exciter frequency — with protection on **or off** |
@@ -666,7 +666,7 @@ All keys optional.
 | `ptt` | `force_ptt` (only when enabled and no alarm) |
 | `band` | select LPF band; only known, **enabled** band names; an actual change is refused while `ptt` |
 | `enabled` | arm / disarm; only when no alarm and after startup |
-| `protection_enabled` | protections on / off (RAM only). On: any time, also while keyed. Off: refused while `ptt` |
+| `protection_enabled` | protections on / off (RAM only). On: any time, also while keyed. Off: refused while `enabled` or `ptt` |
 | `alarm_reset` | `true` resets the alarm (≥ 1 s after it was raised); send only on an explicit operator reset. `alarm` is ignored |
 | `debug` | debug telemetry on / off (RAM only) |
 | `pwm_pump`, `pwm_cooler` | manual duty 1…100 %, only when auto mode is off |
