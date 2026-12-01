@@ -122,7 +122,7 @@ void send_telemetry(void)
     }
 
     // Band-detection statistics of the current / last key-up search (debug mode only, so
-    // the normal frame is unchanged): ms with RF, agreeing 1 ms pairs, ms to the decision
+    // the normal frame is unchanged): ms with RF, agreeing 100 us window pairs, ms to the decision
     // (0 = undecided), frequency, and the search status.
     char b_fsrch[112];
     b_fsrch[0] = '\0';
@@ -614,9 +614,30 @@ static void process_command(const char *json) {
     }
 }
 
+// A frame ends at UART IDLE (one idle character, ~87 us), so a pause inside a packet on the
+// sender side cuts it in two. The head would still match a packet prefix and its last value
+// would parse truncated ("25.3" -> "2") — and settings/calibration would then be persisted
+// to FLASH. Accept a packet only if it is a complete object: ends with '}' and its braces
+// balance (no value in the protocol contains a brace).
+static bool packet_complete(const char *pkt)
+{
+    int depth = 0;
+    const char *last = NULL;
+    for (const char *p = pkt; *p; p++) {
+        if (*p == '{') depth++;
+        else if (*p == '}' && --depth < 0) return false;
+        if (*p != ' ' && *p != '\r' && *p != '\t') last = p;
+    }
+    return depth == 0 && last != NULL && *last == '}';
+}
+
 static void dispatch_packet(const char *pkt)
 {
-    if (strncmp(pkt, "{\"command\"", 10) == 0) {
+    if (!packet_complete(pkt)) {
+        snprintf(uart_buffer, sizeof(uart_buffer), "{\"error\":\"incomplete packet\"}\r\n");
+        uart_send_response();
+    }
+    else if (strncmp(pkt, "{\"command\"", 10) == 0) {
         process_command(pkt);
     }
     else if (strncmp(pkt, "{\"settings\"", 11) == 0) {

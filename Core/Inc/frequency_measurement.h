@@ -57,7 +57,7 @@ freq_status_t getFrequencyBand(uint32_t seq, uint32_t *freq_out);
 // Statistics of the current / last search, for debug-mode telemetry.
 typedef struct {
     uint32_t rf_ms;       // ms with RF on HF_IN (count >= 1 MHz)
-    uint32_t pairs;       // agreeing adjacent-ms pairs
+    uint32_t pairs;       // agreeing adjacent 100 us window pairs
     uint32_t decide_ms;   // ms from search start to the decision, 0 = undecided
     uint32_t hz;          // frequency of the decision, or of the last agreeing pair
     freq_status_t status; // last returned status

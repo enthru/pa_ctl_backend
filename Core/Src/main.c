@@ -359,7 +359,7 @@ int main(void)
 	          // then closes) without touching the LPF.
 	          getfreq_done(seq);
 	      } else {
-	          // Non-blocking, no IRQ masking: consumes the 1 ms HF_IN counts the protection
+	          // Non-blocking, no IRQ masking: consumes the 100 us HF_IN counts the protection
 	          // ISR has stored since the last call. Evidence is kept for the whole key-up
 	          // (same seq), so SSB pauses between syllables do not restart the search.
 	          uint32_t freq = 0;

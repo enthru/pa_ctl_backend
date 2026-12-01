@@ -105,7 +105,7 @@ volatile bool flash_busy = false;
 // power/current/voltage figures. It changes *reporting only* — process_data() keeps
 // running the protection checks on the real computed values. Deliberately RAM-only (not
 // persisted to FLASH): a reset must always come up in normal reporting mode. Written by
-// the command handler (main loop), read by send_telemetry() (TIM4 ISR) -> volatile.
+// the command handler, read by send_telemetry() (both main loop; volatile kept for the audit).
 volatile bool debug_mode = false;
 
 // Set by process_data() when ADC1 reports an overrun. An overrun (or a DMA transfer error,

@@ -349,6 +349,18 @@ bool Flash_SaveAll(void) {
     return ok;
 }
 
+// Stored value if erased-check passes and it lies in [min, max], else the default.
+static uint8_t load_u8(uint32_t addr, uint8_t def, long min, long max) {
+    uint8_t v = Flash_ReadU8(addr, def);
+    return (v >= min && v <= max) ? v : def;
+}
+
+// Same for floats; a NaN fails both comparisons and falls back to the default too.
+static float load_float(uint32_t addr, float def, float min, float max) {
+    float v = Flash_ReadFloat(addr, def);
+    return (v >= min && v <= max) ? v : def;
+}
+
 void Flash_LoadAll(void) {
     if (!Flash_IsDataSaved()) {
         Flash_SetDefaultValues();
@@ -383,17 +395,22 @@ void Flash_LoadAll(void) {
         return;
     }
 
-    max_swr              = Flash_ReadU8(MAX_SWR_ADDR, DEFAULT_MAX_SWR);
-    max_current          = Flash_ReadU8(MAX_CURRENT_ADDR, DEFAULT_MAX_CURRENT);
-    max_voltage          = Flash_ReadU8(MAX_VOLTAGE_ADDR, DEFAULT_MAX_VOLTAGE);
-    max_water_temp       = Flash_ReadU8(MAX_WATER_TEMP_ADDR, DEFAULT_MAX_WATER_TEMP);
-    max_plate_temp       = Flash_ReadU8(MAX_PLATE_TEMP_ADDR, DEFAULT_MAX_PLATE_TEMP);
-    max_pump_speed_temp  = Flash_ReadU8(MAX_PUMP_SPEED_TEMP_ADDR, DEFAULT_MAX_PUMP_SPEED_TEMP);
-    min_pump_speed_temp  = Flash_ReadU8(MIN_PUMP_SPEED_TEMP_ADDR, DEFAULT_MIN_PUMP_SPEED_TEMP);
-    max_fan_speed_temp   = Flash_ReadU8(MAX_FAN_SPEED_TEMP_ADDR, DEFAULT_MAX_FAN_SPEED_TEMP);
-    min_fan_speed_temp   = Flash_ReadU8(MIN_FAN_SPEED_TEMP_ADDR, DEFAULT_MIN_FAN_SPEED_TEMP);
-    max_input_power      = Flash_ReadU8(MAX_INPUT_POWER_ADDR, DEFAULT_MAX_INPUT_POWER);
-    min_coeff            = Flash_ReadU8(MIN_COEFF, DEFAULT_MIN_COEFF);  // <-- было ReadFloat
+    // Every value is range-checked like a UART-set one: the CRC proves the image is intact,
+    // not that an older firmware with other limits wrote sane values (max_swr = 255 would
+    // all but disable the SWR check). Out of range -> default.
+    max_swr              = load_u8(MAX_SWR_ADDR, DEFAULT_MAX_SWR, MAX_SWR_MIN, MAX_SWR_MAX);
+    max_current          = load_u8(MAX_CURRENT_ADDR, DEFAULT_MAX_CURRENT, MAX_CURRENT_MIN, MAX_CURRENT_MAX);
+    max_voltage          = load_u8(MAX_VOLTAGE_ADDR, DEFAULT_MAX_VOLTAGE, MAX_VOLTAGE_MIN, MAX_VOLTAGE_MAX);
+    max_water_temp       = load_u8(MAX_WATER_TEMP_ADDR, DEFAULT_MAX_WATER_TEMP, MAX_WATER_TEMP_MIN, MAX_WATER_TEMP_MAX);
+    max_plate_temp       = load_u8(MAX_PLATE_TEMP_ADDR, DEFAULT_MAX_PLATE_TEMP, MAX_PLATE_TEMP_MIN, MAX_PLATE_TEMP_MAX);
+    max_pump_speed_temp  = load_u8(MAX_PUMP_SPEED_TEMP_ADDR, DEFAULT_MAX_PUMP_SPEED_TEMP, MAX_PUMP_SPEED_TEMP_MIN, MAX_PUMP_SPEED_TEMP_MAX);
+    min_pump_speed_temp  = load_u8(MIN_PUMP_SPEED_TEMP_ADDR, DEFAULT_MIN_PUMP_SPEED_TEMP, MIN_PUMP_SPEED_TEMP_MIN, MIN_PUMP_SPEED_TEMP_MAX);
+    max_fan_speed_temp   = load_u8(MAX_FAN_SPEED_TEMP_ADDR, DEFAULT_MAX_FAN_SPEED_TEMP, MAX_FAN_SPEED_TEMP_MIN, MAX_FAN_SPEED_TEMP_MAX);
+    min_fan_speed_temp   = load_u8(MIN_FAN_SPEED_TEMP_ADDR, DEFAULT_MIN_FAN_SPEED_TEMP, MIN_FAN_SPEED_TEMP_MIN, MIN_FAN_SPEED_TEMP_MAX);
+    max_input_power      = load_u8(MAX_INPUT_POWER_ADDR, DEFAULT_MAX_INPUT_POWER, MIN_MAX_INPUT_POWER, MAX_MAX_INPUT_POWER);
+    min_coeff            = load_u8(MIN_COEFF, DEFAULT_MIN_COEFF, MIN_MIN_COEFF, MAX_MIN_COEFF);
+    if (max_pump_speed_temp < min_pump_speed_temp) max_pump_speed_temp = min_pump_speed_temp;
+    if (max_fan_speed_temp < min_fan_speed_temp)   max_fan_speed_temp  = min_fan_speed_temp;
 
     autoband             = Flash_ReadBool(AUTOBAND_ADDR, DEFAULT_AUTOBAND);
 
@@ -405,23 +422,23 @@ void Flash_LoadAll(void) {
     swr_min_power        = (smp >= SWR_MIN_POWER_MIN && smp <= SWR_MIN_POWER_MAX)
                            ? (uint16_t)smp : DEFAULT_SWR_MIN_POWER;
 
-    low_fwd_coeff        = Flash_ReadFloat(LOW_FWD_COEFF, DEFAULT_LOW_FWD_COEFF);
-    low_rev_coeff        = Flash_ReadFloat(LOW_REV_COEFF, DEFAULT_LOW_REV_COEFF);
-    low_ifwd_coeff       = Flash_ReadFloat(LOW_IFWD_COEFF, DEFAULT_LOW_IFWD_COEFF);
+    low_fwd_coeff        = load_float(LOW_FWD_COEFF, DEFAULT_LOW_FWD_COEFF, LOW_FWD_COEFF_MIN, LOW_FWD_COEFF_MAX);
+    low_rev_coeff        = load_float(LOW_REV_COEFF, DEFAULT_LOW_REV_COEFF, LOW_REV_COEFF_MIN, LOW_REV_COEFF_MAX);
+    low_ifwd_coeff       = load_float(LOW_IFWD_COEFF, DEFAULT_LOW_IFWD_COEFF, LOW_IFWD_COEFF_MIN, LOW_IFWD_COEFF_MAX);
 
-    mid_fwd_coeff        = Flash_ReadFloat(MID_FWD_COEFF, DEFAULT_MID_FWD_COEFF);
-    mid_rev_coeff        = Flash_ReadFloat(MID_REV_COEFF, DEFAULT_MID_REV_COEFF);
-    mid_ifwd_coeff       = Flash_ReadFloat(MID_IFWD_COEFF, DEFAULT_MID_IFWD_COEFF);
+    mid_fwd_coeff        = load_float(MID_FWD_COEFF, DEFAULT_MID_FWD_COEFF, MID_FWD_COEFF_MIN, MID_FWD_COEFF_MAX);
+    mid_rev_coeff        = load_float(MID_REV_COEFF, DEFAULT_MID_REV_COEFF, MID_REV_COEFF_MIN, MID_REV_COEFF_MAX);
+    mid_ifwd_coeff       = load_float(MID_IFWD_COEFF, DEFAULT_MID_IFWD_COEFF, MID_IFWD_COEFF_MIN, MID_IFWD_COEFF_MAX);
 
-    high_fwd_coeff       = Flash_ReadFloat(HIGH_FWD_COEFF, DEFAULT_HIGH_FWD_COEFF);
-    high_rev_coeff       = Flash_ReadFloat(HIGH_REV_COEFF, DEFAULT_HIGH_REV_COEFF);
-    high_ifwd_coeff      = Flash_ReadFloat(HIGH_IFWD_COEFF, DEFAULT_HIGH_IFWD_COEFF);
+    high_fwd_coeff       = load_float(HIGH_FWD_COEFF, DEFAULT_HIGH_FWD_COEFF, HIGH_FWD_COEFF_MIN, HIGH_FWD_COEFF_MAX);
+    high_rev_coeff       = load_float(HIGH_REV_COEFF, DEFAULT_HIGH_REV_COEFF, HIGH_REV_COEFF_MIN, HIGH_REV_COEFF_MAX);
+    high_ifwd_coeff      = load_float(HIGH_IFWD_COEFF, DEFAULT_HIGH_IFWD_COEFF, HIGH_IFWD_COEFF_MIN, HIGH_IFWD_COEFF_MAX);
 
-    voltage_coeff        = Flash_ReadFloat(VOLTAGE_COEFF, DEFAULT_VOLTAGE_COEFF);
-    current_coeff        = Flash_ReadFloat(CURRENT_COEFF, DEFAULT_CURRENT_COEFF);
-    rsrv_coeff           = Flash_ReadFloat(RSRV_COEFF, DEFAULT_RSRV_COEFF);
-    acs_zero             = Flash_ReadFloat(ACS_ZERO, DEFAULT_ACS_ZERO);
-    acs_sens             = Flash_ReadFloat(ACS_SENS, DEFAULT_ACS_SENS);
+    voltage_coeff        = load_float(VOLTAGE_COEFF, DEFAULT_VOLTAGE_COEFF, VOLTAGE_COEFF_MIN, VOLTAGE_COEFF_MAX);
+    current_coeff        = load_float(CURRENT_COEFF, DEFAULT_CURRENT_COEFF, CURRENT_COEFF_MIN, CURRENT_COEFF_MAX);
+    rsrv_coeff           = load_float(RSRV_COEFF, DEFAULT_RSRV_COEFF, RSRV_COEFF_MIN, RSRV_COEFF_MAX);
+    acs_zero             = load_float(ACS_ZERO, DEFAULT_ACS_ZERO, ACS_ZERO_MIN, ACS_ZERO_MAX);
+    acs_sens             = load_float(ACS_SENS, DEFAULT_ACS_SENS, ACS_SENS_MIN, ACS_SENS_MAX);
 
     Flash_ReadString4(DEFAULT_BAND_ADDR, default_band);
 

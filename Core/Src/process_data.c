@@ -607,7 +607,7 @@ void process_data(void) {
                           want_pwr ? GPIO_PIN_SET : GPIO_PIN_RESET);
     }
 
-    // 1 ms HF_IN counter snapshot for band detection. Deliberately LAST: every protection
+    // 100 us HF_IN counter snapshot for band detection. Deliberately LAST: every protection
     // decision of this tick is already taken, so it adds nothing to the reaction time.
     freq_sample_tick(freq_cnt);
 }

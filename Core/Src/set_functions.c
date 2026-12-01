@@ -9,8 +9,8 @@
 #define BAND_GPIO_PIN_3 GPIO_PIN_11  // PA11
 #define BAND_GPIO_PIN_4 GPIO_PIN_12  // PA12
 
-// Tolerance added on each band edge. Sized to absorb the frequency counter's own 2 kHz
-// quantization (MeasureRaw returns count * 2000 over a 500 us gate) plus SSB audio
+// Tolerance added on each band edge. Sized to absorb the frequency decision's ~1 kHz
+// resolution (mean of 8 agreeing 100 us counts, see frequency_measurement.c) plus SSB audio
 // excursion (~3 kHz) near a band edge — otherwise legit edge-of-band SSB can read as
 // "unk". Safe: adjacent HF bands are >1.3 MHz apart, so this never causes cross-band
 // misclassification.
