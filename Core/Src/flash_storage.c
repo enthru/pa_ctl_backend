@@ -73,6 +73,12 @@
 #define CONFIG_CRC4_LEN          (136 + 12 * BAND_CAL_COUNT)   // 268
 #define CONFIG_CRC4_ADDR         (FLASH_SECTOR_ADDR + CONFIG_CRC4_LEN)
 
+// Enabled-band mask (bit b = Band_t b) at 272, CRC5 at 276 over 0..275. Same scheme: CRC1..CRC4
+// keep their meaning; CRC5 erased -> older image, all bands enabled.
+#define BAND_MASK_ADDR           (FLASH_SECTOR_ADDR + 272)
+#define CONFIG_CRC5_LEN          276
+#define CONFIG_CRC5_ADDR         (FLASH_SECTOR_ADDR + CONFIG_CRC5_LEN)
+
 #define MIN(a,b) (((a) < (b)) ? (a) : (b))
 
 // IWDG reload values (prescaler 128, ~4 ms/tick — must match MX_IWDG_Init in main.c):
@@ -202,6 +208,7 @@ static void Flash_SetDefaultValues(void) {
     autoband            = DEFAULT_AUTOBAND;
     tx_timeout          = DEFAULT_TX_TIMEOUT;
     swr_min_power       = DEFAULT_SWR_MIN_POWER;
+    band_mask           = DEFAULT_BAND_MASK;
 
     low_fwd_coeff   = DEFAULT_LOW_FWD_COEFF;
     low_rev_coeff   = DEFAULT_LOW_REV_COEFF;
@@ -230,9 +237,10 @@ bool Flash_IsDataSaved(void) {
     return (signature == FLASH_SIGNATURE);
 }
 
-#define CONFIG_IMAGE_WORDS  68   // offsets 0..271: values, signature, CRC1, tx_timeout, CRC2,
-                                 // swr_min_power, CRC3, per-band calibration, CRC4
-_Static_assert(CONFIG_CRC4_LEN + 4 == CONFIG_IMAGE_WORDS * 4, "config image layout");
+#define CONFIG_IMAGE_WORDS  70   // offsets 0..279: values, signature, CRC1, tx_timeout, CRC2,
+                                 // swr_min_power, CRC3, per-band calibration, CRC4, band_mask, CRC5
+_Static_assert(CONFIG_CRC4_LEN == 268, "config image layout");
+_Static_assert(CONFIG_CRC5_LEN + 4 == CONFIG_IMAGE_WORDS * 4, "config image layout");
 
 static inline void img_put_u32(uint32_t *img, uint32_t addr, uint32_t v) {
     img[(addr - FLASH_SECTOR_ADDR) / 4u] = v;
@@ -297,6 +305,8 @@ static void build_config_image(uint32_t *img) {
         img_put_float(img, BAND_CAL_IFWD_ADDR(b), band_ifwd_coeff[b]);
     }
     img_put_u32(img, CONFIG_CRC4_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC4_LEN));
+    img_put_u32(img, BAND_MASK_ADDR,   band_mask);
+    img_put_u32(img, CONFIG_CRC5_ADDR, crc32_region((const uint8_t *)img, CONFIG_CRC5_LEN));
 }
 
 static bool program_word(const uint32_t *img, uint32_t addr) {
@@ -324,12 +334,12 @@ bool Flash_SaveAll(void) {
     HAL_FLASH_Unlock();
     bool ok = Flash_EraseSector();
 
-    // Values first, then signature, then CRC1..CRC4 — a power loss mid-save leaves the
+    // Values first, then signature, then CRC1..CRC5 — a power loss mid-save leaves the
     // signature or CRC erased, never a valid-looking partial image.
     for (uint32_t addr = FLASH_SECTOR_ADDR; ok && addr < FLASH_SECTOR_ADDR + CONFIG_IMAGE_WORDS * 4u; addr += 4) {
         if (addr == FLASH_SIGNATURE_ADDR || addr == CONFIG_CRC_ADDR ||
             addr == CONFIG_CRC2_ADDR || addr == CONFIG_CRC3_ADDR ||
-            addr == CONFIG_CRC4_ADDR) continue;
+            addr == CONFIG_CRC4_ADDR || addr == CONFIG_CRC5_ADDR) continue;
         ok = program_word(img, addr);
     }
     if (ok) ok = program_word(img, FLASH_SIGNATURE_ADDR);
@@ -337,6 +347,7 @@ bool Flash_SaveAll(void) {
     if (ok) ok = program_word(img, CONFIG_CRC2_ADDR);
     if (ok) ok = program_word(img, CONFIG_CRC3_ADDR);
     if (ok) ok = program_word(img, CONFIG_CRC4_ADDR);
+    if (ok) ok = program_word(img, CONFIG_CRC5_ADDR);
 
     HAL_FLASH_Lock();
 
@@ -372,15 +383,18 @@ void Flash_LoadAll(void) {
     // signature and keep the values (they get a CRC on the next save). Otherwise a mismatch
     // means corruption/bit-rot: fall back to safe defaults rather than run on bad
     // calibration (which would mis-scale power/SWR).
-    // The newest CRC present covers everything before it: CRC4 (this firmware, per-band
-    // calibration) -> CRC3 (swr_min_power-era) -> CRC2 (tx_timeout-era) -> CRC1 (older
+    // The newest CRC present covers everything before it: CRC5 (this firmware, band mask)
+    // -> CRC4 (per-band calibration) -> CRC3 (swr_min_power-era) -> CRC2 (tx_timeout-era) -> CRC1 (older
     // image), each falling back when erased.
+    uint32_t stored_crc5 = *(__IO uint32_t *)CONFIG_CRC5_ADDR;
     uint32_t stored_crc4 = *(__IO uint32_t *)CONFIG_CRC4_ADDR;
     uint32_t stored_crc3 = *(__IO uint32_t *)CONFIG_CRC3_ADDR;
     uint32_t stored_crc2 = *(__IO uint32_t *)CONFIG_CRC2_ADDR;
     uint32_t stored_crc  = *(__IO uint32_t *)CONFIG_CRC_ADDR;
     bool corrupt = false;
-    if (stored_crc4 != 0xFFFFFFFFu) {
+    if (stored_crc5 != 0xFFFFFFFFu) {
+        corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC5_LEN) != stored_crc5;
+    } else if (stored_crc4 != 0xFFFFFFFFu) {
         corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC4_LEN) != stored_crc4;
     } else if (stored_crc3 != 0xFFFFFFFFu) {
         corrupt = crc32_region((const uint8_t *)FLASH_SECTOR_ADDR, CONFIG_CRC3_LEN) != stored_crc3;
@@ -418,6 +432,10 @@ void Flash_LoadAll(void) {
     uint32_t tot         = Flash_ReadU32(TX_TIMEOUT_ADDR, DEFAULT_TX_TIMEOUT);
     tx_timeout           = (tot >= TX_TIMEOUT_MIN && tot <= TX_TIMEOUT_MAX)
                            ? (uint16_t)tot : DEFAULT_TX_TIMEOUT;
+    // Erased (older image) -> all bands. An empty or out-of-range mask -> all bands too:
+    // never boot with nothing selectable.
+    uint32_t bm          = Flash_ReadU32(BAND_MASK_ADDR, DEFAULT_BAND_MASK);
+    band_mask            = (bm != 0 && (bm & ~BAND_MASK_ALL) == 0) ? (uint16_t)bm : DEFAULT_BAND_MASK;
     uint32_t smp         = Flash_ReadU32(SWR_MIN_POWER_ADDR, DEFAULT_SWR_MIN_POWER);
     swr_min_power        = (smp >= SWR_MIN_POWER_MIN && smp <= SWR_MIN_POWER_MAX)
                            ? (uint16_t)smp : DEFAULT_SWR_MIN_POWER;

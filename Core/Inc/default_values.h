@@ -23,6 +23,10 @@
 // SWR protection is evaluated only while forward power is at least this (W). Below it the
 // REV detector offset / noise floor makes the reflected/forward ratio meaningless.
 #define DEFAULT_SWR_MIN_POWER           100
+// Enabled bands: bit b = Band_t b (BAND_160M = bit 0 ... BAND_6M = bit 10). A disabled band
+// is never selected (manually or by autoband); keying on it raises the "band_off" alarm.
+#define BAND_MASK_ALL                   0x7FFu
+#define DEFAULT_BAND_MASK               BAND_MASK_ALL
 #define DEFAULT_LOW_FWD_COEFF    		173.0000f
 #define DEFAULT_LOW_REV_COEFF    		173.0000f
 #define DEFAULT_LOW_IFWD_COEFF  		14.2850f

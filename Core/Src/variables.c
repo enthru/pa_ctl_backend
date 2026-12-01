@@ -70,6 +70,7 @@ uint16_t tx_timeout = DEFAULT_TX_TIMEOUT;   // seconds, TX_TIMEOUT_MIN..TX_TIMEO
 uint16_t swr_min_power = DEFAULT_SWR_MIN_POWER;   // W, SWR_MIN_POWER_MIN..SWR_MIN_POWER_MAX
 bool autoband = DEFAULT_AUTOBAND;
 char default_band[5] = DEFAULT_BAND_VALUE;
+uint16_t band_mask = DEFAULT_BAND_MASK;   // enabled bands, bit = Band_t (never 0)
 
 //calibration
 float low_fwd_coeff  = DEFAULT_LOW_FWD_COEFF;

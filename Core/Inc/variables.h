@@ -68,6 +68,7 @@ extern uint16_t tx_timeout;
 extern uint16_t swr_min_power;
 extern bool autoband;
 extern char default_band[5];
+extern uint16_t band_mask;   // enabled bands, bit b = Band_t b; see band_enabled()
 
 //calibration
 extern float low_fwd_coeff;

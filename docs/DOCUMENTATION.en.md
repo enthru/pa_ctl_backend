@@ -226,10 +226,11 @@ capped at 100 W.
 |---|---|---|
 | `startup_complete` | main loop, 2 s after boot | before it nothing can be armed and protections are idle |
 | `enabled` | frontend (`{"state":{"enabled":true}}`) | amplifier armed; accepted only when no alarm and after startup; cleared by every alarm |
-| `protection_enabled` | frontend | protections on (default **on**, RAM-only — every reset turns it back on) |
+| `protection_enabled` | frontend | protections on (default **on**, RAM-only — every reset turns it back on). Switching **on** is accepted in any state, also while keyed; switching **off** is refused while `ptt` |
 | `alarm` | any protection | latched until reset by the frontend |
 | `ptt` | ISR | PTT request is active and allowed (shown in telemetry; may be true before the relay closes) |
-| `autoband` | setting | LPF follows the measured exciter frequency |
+| `autoband` | setting | LPF follows the measured exciter frequency — with protection on **or off** |
+| `band_mask` | calibration | enabled bands; a disabled band is never selected |
 
 `PWR_CTL` (PA power) is on exactly while `enabled && startup_complete`. Any alarm clears
 `enabled`, so it also removes PA power.
@@ -248,12 +249,12 @@ held low.
 ```
 PTT asserted (rising edge)
  ├─ ptt_edge_seq++, tx_start = now (TX time-out starts)
- ├─ getfreq_flag = protection_enabled          → main loop starts band detection
+ ├─ getfreq_flag = protection_enabled || autoband → main loop starts band detection
  ├─ 30 ms relay/LPF settle timer starts
  │
  │  … relay held OPEN while getfreq_flag is set …
  │
- ├─ band locked (or protection off) → getfreq_flag cleared
+ ├─ band locked (or manual band + protection off) → getfreq_flag cleared
  │     (if autoband switched the LPF, the 30 ms timer restarts now)
  ├─ 30 ms elapsed and getfreq_flag clear
  │     → PTT_OUT = 1, PTT_RELAY = 1
@@ -292,8 +293,8 @@ tick, the reason of the last one evaluated is reported.
 | `current` | `current > max_current` | 3 samples | always* |
 | `voltage` | `voltage > max_voltage` | 3 samples | always* |
 | `ipower` | `input_power > max_input_power` | 3 samples | always* |
-| `plate_temp` | `plate_temp > max_plate_temp` | immediate | always* |
-| `water_temp` | `water_temp > max_water_temp` | immediate | always* |
+| `plate_temp` | `plate_temp > max_plate_temp` | immediate | always*, amp `enabled` |
+| `water_temp` | `water_temp > max_water_temp` | immediate | always*, amp `enabled` |
 | `band` | current band is unknown | immediate | always* |
 | `adc` | ADC overrun (conversions stopped) | immediate | always* |
 | `coeff` (fast) | efficiency `< min_coeff` | 3 samples | TX, relay closed, `P_fwd > 100 W`, after 50 ms blank, `psu_power > 1 W` |
@@ -302,13 +303,20 @@ tick, the reason of the last one evaluated is reported.
 | `volt_sensor` | `voltage < 30 V` | 10 samples (200 µs) | TX, relay closed, `P_fwd > 100 W`, after 50 ms key-up blank |
 | `eff_high` | `Σ(P_fwd − P_rev) / ΣP_dc > 90 %` over a window | 3 windows of 100 ms | same as `cur_sensor`, window peak `current ≥ 2 A` |
 | `no_output` | `P_fwd < 5 W` and `current > 2 A` | 300 ms | TX, relay closed, after 50 ms blank |
-| `plate_sensor` / `water_sensor` | no good reading for 15 s | — | always* (main loop) |
+| `plate_sensor` / `water_sensor` | no good reading for 15 s | — | always*, amp `enabled` (main loop) |
 | `wrong_band` | autoband off, measured band ≠ selected band | pair lock | key-up band check |
 | `band` (autoband on) / `unk_freq_on_tx` (autoband off) | exciter frequency stable and outside every ham band | 16 pairs | key-up band check |
+| `band_off` | exciter frequency locked in a band disabled in `band_mask` | pair lock | key-up band check, **also with protection off** if autoband is on |
 | `tx_timeout` | PTT held ≥ `tx_timeout` s | — | **always, even with protection off** |
 
 \* "always" = whenever `protection_enabled && startup_complete` and no alarm yet. "TX, relay
 closed" = `ptt` set and the 30 ms key-up delay is over.
+
+When protection is switched on (also in the middle of a transmission) or the protection block
+re-arms after an alarm reset, all counters, windows and blanks start clean and the per-sample
+sensor checks / fast `coeff` get a fresh 50 ms settle; SWR, current, voltage, input power,
+temperature and band checks act from the first tick. With a manual band, an over that was
+keyed with protection off is not band-checked retroactively — the next key-up is.
 
 ### 6.3 Over-limit checks (SWR, current, voltage, input power)
 
@@ -339,7 +347,12 @@ full power, so 1 ms of moderate mismatch is harmless. Outside the window nothing
 ### 6.4 Temperature limits
 
 `plate_temp > max_plate_temp` or `water_temp > max_water_temp` trips immediately (the values
-themselves change only on a validated sensor reading, every ~1.8 s, see section 8).
+themselves change only on a validated sensor reading, every ~1.8 s, see section 8) — **while
+the amplifier is enabled**. A disabled amplifier cannot transmit; checking it then made the
+alarm re-trip the instant it was reset (the temperature is still high), so the operator could
+not leave the alarm screen even to change the limit. Now the reset sticks while the amp is
+off; enabling it while still too hot trips again in the same tick, before `PWR_CTL` / PTT
+come on.
 
 ### 6.5 Band and ADC
 
@@ -420,10 +433,10 @@ reads):
 
 - auto-PWM drives pump and fan to 100 % (always, independent of protection);
 - alarm `plate_sensor` or `water_sensor` is raised (when `protection_enabled &&
-  startup_complete`).
+  startup_complete` and the amp is `enabled` — same reasoning as 6.4).
 
-The check runs on every main-loop pass, so after a reset the alarm re-trips while the sensor
-stays dead. **Both sensors are mandatory.**
+The check runs on every main-loop pass, so enabling the amp while the sensor stays dead
+trips again at once. **Both sensors are mandatory.**
 
 ### 6.9 TX time-out timer
 
@@ -453,14 +466,19 @@ Counts from every PTT rising edge (pin or `force_ptt`). If PTT is still held aft
 3. Send `{"state":{"enabled":true}}` in a **separate** packet (inside one packet `enabled` is
    evaluated before `alarm_reset`, so it is still refused there).
 
-If the cause persists (dead sensor, overheated, band still unknown…), the alarm trips again
-immediately.
+If the cause persists (band still unknown, ADC…), the alarm trips again immediately.
+Temperature and temperature-sensor alarms are checked only while the amp is enabled, so their
+reset sticks (settings can be changed) and they re-trip on the next **Enable** if the cause
+persists.
 
 ### 6.12 What `protection_enabled = false` disables
 
-Intended for calibration and bench work. Disabled: everything in 6.2 except `tx_timeout`;
-the key-up band check (the relay closes 30 ms after PTT on whatever LPF is selected);
-the temperature-sensor alarm (pump/fan still go to 100 % on a stale sensor).
+Intended for calibration and bench work. Disabled: everything in 6.2 except `tx_timeout`
+and the autoband band check; with a **manual** band also the key-up band check (the relay
+closes 30 ms after PTT on whatever LPF is selected); the temperature-sensor alarm (pump/fan
+still go to 100 % on a stale sensor). **With autoband on, the band detection, LPF selection
+and the `band` / `band_off` alarms run regardless of protection** — previously protection
+off also bypassed autoband, so the PA could transmit into whatever LPF was last selected.
 Still active: TX time-out, fault fail-safe, watchdog, FLASH interlock, refusal of band change
 under TX. `protection_enabled` is RAM-only and is on after every reset.
 
@@ -504,11 +522,19 @@ adjacent windows agreeing within 1 % (at least 2 counts). Windows below 1 MHz ar
 | Result | autoband on | autoband off |
 |---|---|---|
 | no signal / undecided | keep waiting, relay held open, no alarm (normal SSB pause) | same |
+| locked, band disabled in `band_mask` | alarm `band_off`, relay never closes | same |
 | locked | select the measured band, drive BCD lines; if the band changed, restart the 30 ms settle; then release the relay | if the measured band ≠ selected band → alarm `wrong_band`, otherwise release the relay |
 | out of band | alarm `band` | alarm `unk_freq_on_tx` |
 
 PTT release before a lock abandons the search cleanly. The LPF is chosen once per key-up and
-held.
+held. With autoband the search runs whether protection is on or off; with a manual band it
+runs only with protection on.
+
+**Enabled bands (`band_mask`).** Bands can be switched off on the calibration page (no LPF
+fitted, not wanted). A disabled band is refused as `{"state":{"band":…}}` and as
+`default_band`, and a lock on it raises `band_off` instead of selecting it. Disabling the
+current default or selected band moves it to the lowest enabled band (on save, so never
+under TX). At least one band always stays enabled.
 
 ### Band edges
 
@@ -585,7 +611,7 @@ objects are not interpreted, key names must be unique within a packet.
 "voltage":50.200,"water_temp":31.250,"plate_temp":42.500,"coeff":50.400,"rsrv":0.000,
 "alarm":false,"alert_reason":"","state":true,"ptt":true,"band":"20m","pwm_pump":45,
 "pwm_cooler":38,"auto_pwm_pump":true,"auto_pwm_fan":true,"protection_enabled":true,
-"debug":false}}
+"debug":false,"bands":2047}}
 ```
 
 | Field | Unit | Meaning |
@@ -603,6 +629,7 @@ objects are not interpreted, key names must be unique within a packet.
 | `band` | — | selected LPF band |
 | `pwm_pump`, `pwm_cooler` | % | current duty |
 | `auto_pwm_pump`, `auto_pwm_fan`, `protection_enabled`, `debug` | — | mode flags |
+| `bands` | — | `band_mask`: enabled bands, bit *b* = band *b* (160m = bit 0 … 6m = bit 10) |
 
 Telemetry is sent from its own buffer by interrupt and does not block the main loop; a frame is
 skipped if the previous transmission is still in progress.
@@ -633,9 +660,9 @@ All keys optional.
 | Key | Effect |
 |---|---|
 | `ptt` | `force_ptt` (only when enabled and no alarm) |
-| `band` | select LPF band; only known band names; an actual change is refused while `ptt` |
+| `band` | select LPF band; only known, **enabled** band names; an actual change is refused while `ptt` |
 | `enabled` | arm / disarm; only when no alarm and after startup |
-| `protection_enabled` | protections on / off (RAM only) |
+| `protection_enabled` | protections on / off (RAM only). On: any time, also while keyed. Off: refused while `ptt` |
 | `alarm_reset` | `true` resets the alarm (≥ 1 s after it was raised); send only on an explicit operator reset. `alarm` is ignored |
 | `debug` | debug telemetry on / off (RAM only) |
 | `pwm_pump`, `pwm_cooler` | manual duty 1…100 %, only when auto mode is off |
@@ -661,7 +688,7 @@ All keys optional.
 | `min_fan_speed_temp` / `max_fan_speed_temp` | 20 / 70 | 10…200 | °C | fan PWM ramp |
 | `tx_timeout` | 180 | 10…1800 | s | TX time-out timer |
 | `autoband` | false | bool | — | LPF follows exciter frequency |
-| `default_band` | `20m` | band name | — | band at boot and after a `band` alarm reset |
+| `default_band` | `20m` | enabled band name | — | band at boot and after a `band` alarm reset |
 
 Out-of-range values are clamped; `max_*_speed_temp` is raised to `min_*` if lower.
 
@@ -675,6 +702,7 @@ Out-of-range values are clamped; `max_*_speed_temp` is raised to `min_*` if lowe
 | `acs_zero` | 1.0 | 0…10 | current-sensor output at 0 A, V |
 | `acs_sens` | 0.04 | 0.001…1 | current-sensor sensitivity, V/A |
 | `rsrv_coeff` | 1.0 | 1…1000 | reserve channel (stored, not used) |
+| `band_mask` | 2047 | 1…2047 | enabled bands, bit *b* = band *b* (160m = bit 0 … 6m = bit 10) |
 
 Absent keys keep their stored values.
 
@@ -705,7 +733,7 @@ applies.
 
 ## 12. Persistent storage (FLASH)
 
-Configuration lives in FLASH sector 11 (`0x080E0000`), 272-byte image:
+Configuration lives in FLASH sector 11 (`0x080E0000`), 280-byte image:
 
 | Offset | Content |
 |---|---|
@@ -719,9 +747,11 @@ Configuration lives in FLASH sector 11 (`0x080E0000`), 272-byte image:
 | 132 | CRC3 over 0…131 |
 | 136…267 | per-band FWD/REV/IFWD coefficients, 11 bands × 12 bytes |
 | 268 | CRC4 over 0…267 |
+| 272 | `band_mask` |
+| 276 | CRC5 over 0…275 |
 
 **Loading.** No signature → defaults are written. The newest present CRC is verified
-(CRC4 → CRC3 → CRC2 → CRC1); a mismatch loads safe defaults instead of corrupt calibration.
+(CRC5 → CRC4 → CRC3 → CRC2 → CRC1); a mismatch loads safe defaults instead of corrupt calibration.
 Fields after the newest valid CRC take defaults, so images from older firmware load cleanly
 (per-band coefficients are then seeded from the legacy low/mid/high groups). A CRC1 of
 `0xFFFFFFFF` marks a pre-CRC image, which is trusted by its signature. New fields are always
@@ -730,7 +760,7 @@ firmware.
 
 **Saving.** The whole image is built in RAM and all CRCs are computed from RAM (not from a
 readback, which would "validate" a failed write). Then: erase, program values → signature →
-CRC1…CRC4 (a power loss mid-save leaves the image invalid, never half-valid), and finally
+CRC1…CRC5 (a power loss mid-save leaves the image invalid, never half-valid), and finally
 compare FLASH with the RAM image. Any failure → `{"error":"flash"}`. The interlocks around
 saving are described in 6.10.
 

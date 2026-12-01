@@ -164,7 +164,8 @@ void send_telemetry(void)
                        "\"auto_pwm_pump\":%s,"
                        "\"auto_pwm_fan\":%s,"
 					   "\"protection_enabled\":%s,"
-					   "\"debug\":%s"
+					   "\"debug\":%s,"
+                       "\"bands\":%u"
                        "%s"
                        "}}\r\n",
                        b_fwd,
@@ -188,6 +189,7 @@ void send_telemetry(void)
                        auto_pwm_fan ? "true" : "false",
                        protection_enabled ? "true" : "false",
                        debug_mode ? "true" : "false",
+                       (unsigned)band_mask,
                        b_fsrch);
 
     if (len > 0 && len < (int)sizeof(tele_buf)) {
@@ -343,7 +345,7 @@ static void process_settings(const char *json) {
     // BAND_UNKNOWN on boot (-> "band" alarm), and the "band" alarm reset restores
     // default_band — so it would re-trip forever. An invalid value keeps the stored one.
     if (extract_json_value(json, "default_band", value, sizeof(value)) &&
-        band_from_string(value) != BAND_UNKNOWN) {
+        band_enabled(band_from_string(value))) {   // known AND enabled in band_mask
         // Bounded copy with a constant limit (4 chars + guaranteed NUL at [4]). The old
         // strncpy(len) left default_band unterminated when len == BAND_MAX_LENGTH and only
         // happened to work because index 4 was already zero.
@@ -417,6 +419,16 @@ static void process_calibration(const char *json) {
         rsrv_coeff = clamp_float(parse_float(value), RSRV_COEFF_MIN, RSRV_COEFF_MAX);
     }
 
+    // Enabled bands (bit b = Band_t b). Re-homes default_band / the selected band if they
+    // were disabled — safe here, the busy_tx guard above means we are not keyed.
+    if (extract_json_value(json, "band_mask", value, sizeof(value))) {
+        long m = parse_long(value);
+        if (m > 0 && m <= (long)BAND_MASK_ALL) {
+            band_mask = (uint16_t)m;
+        }
+    }
+    band_mask_apply(true);
+
     if (voltage_coeff == 0.0f) voltage_coeff = 1.0f;
     if (current_coeff == 0.0f) current_coeff = 1.0f;
     if (rsrv_coeff == 0.0f) rsrv_coeff = 1.0f;
@@ -466,7 +478,7 @@ static void process_state(const char *json) {
         // coefficients — a spurious "band" alarm with protection on, and with protection off
         // TX into the 160 m filter with power reading 0. Keep the current band instead.
         if (strlen(value) >= sizeof(new_band) ||          // "160mm" must not truncate to "160m"
-            band_from_string(new_band) == BAND_UNKNOWN ||
+            !band_enabled(band_from_string(new_band)) ||  // unknown or disabled in band_mask
             (ptt && strcmp(new_band, current_band) != 0)) {
             band_req = false;
         }
@@ -501,8 +513,15 @@ static void process_state(const char *json) {
         enabled = parse_bool(value);
     }
 
+    // Switching protection ON is accepted at any time, also while keyed: it only adds
+    // checks (process_data() starts them from clean counters). Switching it OFF while
+    // keyed is refused — the frontend never offers that, and a stale flag in an unrelated
+    // state packet must not strip the protection from a transmitting amplifier.
     if (extract_json_value(json, "protection_enabled", value, sizeof(value))) {
-    	protection_enabled = parse_bool(value);
+    	bool on = parse_bool(value);
+    	if (on || !ptt) {
+    		protection_enabled = on;
+    	}
     }
 
     // Diagnostic mode: telemetry switches to raw ADC input voltages (see send_telemetry).
@@ -585,12 +604,14 @@ static void process_command(const char *json) {
                      "\"current_coeff\":%s,"
                      "\"rsrv_coeff\":%s,"
                      "\"acs_zero\":%s,"
-                     "\"acs_sens\":%s",
+                     "\"acs_sens\":%s,"
+                     "\"band_mask\":%u",
                      fmt_u4(b1, sizeof(b1), voltage_coeff),
                      fmt_u4(b2, sizeof(b2), current_coeff),
                      fmt_u4(b3, sizeof(b3), rsrv_coeff),
                      fmt_u4(b4, sizeof(b4), acs_zero),
-                     fmt_u4(b5, sizeof(b5), acs_sens));
+                     fmt_u4(b5, sizeof(b5), acs_sens),
+                     (unsigned)band_mask);
             for (int b = 0; b < BAND_CAL_COUNT && n < sizeof(uart_buffer); b++) {
                 const char *name = band_name((Band_t)b);
                 n += (size_t)snprintf(uart_buffer + n, sizeof(uart_buffer) - n,

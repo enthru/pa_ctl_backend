@@ -277,6 +277,7 @@ static void win_evaluate(void) {
         (counter) = 0;                               \
     }
 
+static bool prot_was_on = false;   // protection block ran on the previous tick
 static bool delay_active = false;
 // volatile: also written from the main loop by process_data_restart_keyup_delay().
 static volatile uint32_t delay_start = 0;
@@ -420,7 +421,27 @@ void process_data(void) {
         coeff = 0.0f;
     }
 
-    if (protection_enabled && !alarm && startup_complete) {
+    bool prot_on = protection_enabled && !alarm && startup_complete;
+    if (prot_on && !prot_was_on) {
+        // Protection (re)armed — possibly mid-transmission (switching it ON is allowed at
+        // any time). Counters, blanks and the windowed sums still hold whatever they had
+        // when the block last ran (another over, before an alarm): start them clean and
+        // give the per-sample sensor checks and the fast coeff a fresh 50 ms settle, so a
+        // stale partial window cannot false-trip. The SWR / current / voltage / ipower /
+        // temperature / band checks act from this very tick.
+        cnt_swr = cnt_cur = cnt_inp = cnt_volt = cnt_coeff = 0;
+        cnt_swr_settle = 0;
+        cnt_noout = 0;
+        cnt_voltlow = 0;
+        fwd_above = false;
+        coeff_blank = COEFF_BLANK_COUNT;
+        keyup_blank = KEYUP_BLANK_COUNT;
+        win_reset();
+        win_bad_coeff = win_bad_cur = win_bad_effhigh = 0;
+    }
+    prot_was_on = prot_on;
+
+    if (prot_on) {
 
         if (adc_fault) {
             // Conversions stopped: every power/current/voltage value is frozen, so none of
@@ -468,11 +489,15 @@ void process_data(void) {
         CHECK_PROT(current,     max_current,      cnt_cur,  "current")
         CHECK_PROT(input_power, max_input_power,  cnt_inp,  "ipower")
 
-        if (water_temp > (float)max_water_temp) {
+        // Over-temperature only while the amp is enabled. Disabled, it cannot transmit, and
+        // an alarm then re-trips the instant it is reset (the temperature is still high),
+        // so the operator could never leave the alarm screen to change a setting. Enabling
+        // while still too hot trips here before PWR_CTL / PTT can come on (same tick).
+        if (enabled && water_temp > (float)max_water_temp) {
             trigger_alarm();
             strcpy(alert_reason, "water_temp");
         }
-        if (plate_temp > (float)max_plate_temp) {
+        if (enabled && plate_temp > (float)max_plate_temp) {
             trigger_alarm();
             strcpy(alert_reason, "plate_temp");
         }
@@ -562,10 +587,12 @@ void process_data(void) {
                 // measures the exciter frequency and selects the correct LPF band (or
                 // raises a band alarm) while full RF is still held off. Prevents keying
                 // a kW into the wrong low-pass filter — the primary transistor safeguard.
-                // With protection disabled (calibration / bench work) the check is
-                // bypassed and the relay closes after the usual 30 ms delay.
+                // With autoband this runs whether or not protection is enabled: the
+                // band lock is what selects the LPF, not a protection threshold. Only a
+                // manual band with protection off (calibration / bench work) skips it —
+                // then the relay closes after the usual 30 ms delay.
                 ptt_edge_seq++;
-                getfreq_flag = protection_enabled;
+                getfreq_flag = protection_enabled || autoband;
                 delay_active = true;
                 delay_start = now;
                 tx_start = now;

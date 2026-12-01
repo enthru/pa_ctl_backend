@@ -2,6 +2,7 @@
 #include "main.h"
 #include "variables.h"
 #include "process_data.h"
+#include "default_values.h"
 #include <string.h>
 
 #define BAND_GPIO_PIN_1 GPIO_PIN_9   // PA9
@@ -105,6 +106,33 @@ const char *band_name(Band_t id)
         return band_table[id].name;
     }
     return "unk";
+}
+
+bool band_enabled(Band_t id)
+{
+    return (unsigned)id < BAND_CAL_COUNT && (band_mask & (1u << id)) != 0;
+}
+
+void band_mask_apply(bool fix_current)
+{
+    band_mask &= BAND_MASK_ALL;
+    if (band_mask == 0) band_mask = BAND_MASK_ALL;   // at least one band must stay usable
+
+    if (!band_enabled(band_from_string(default_band))) {
+        // Lowest enabled band. Persisted with the next save; reported in the settings reply.
+        for (int b = 0; b < BAND_CAL_COUNT; b++) {
+            if (band_enabled((Band_t)b)) {
+                strcpy(default_band, band_name((Band_t)b));
+                break;
+            }
+        }
+    }
+    if (fix_current && !band_enabled(current_band_id)) {
+        strcpy(current_band, default_band);
+        current_band_id = band_from_string(current_band);
+        set_band_gpio(current_band);
+        process_data_on_band_change();
+    }
 }
 
 void set_band_gpio(const char *band)

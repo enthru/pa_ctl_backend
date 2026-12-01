@@ -249,6 +249,8 @@ int main(void)
   if (band_from_string(default_band) == BAND_UNKNOWN) {
       strcpy(default_band, DEFAULT_BAND_VALUE);
   }
+  // The boot band must be an enabled one (band_mask may exclude the default).
+  band_mask_apply(false);
   strncpy(current_band, default_band, sizeof(current_band));
   current_band[sizeof(current_band) - 1] = '\0';
   current_band_id = band_from_string(current_band);
@@ -352,11 +354,13 @@ int main(void)
 	      // Snapshot the key-up sequence BEFORE reading ptt / measuring: any clear below
 	      // goes through getfreq_done(seq), which keeps the flag if a new edge came since.
 	      uint32_t seq = ptt_edge_seq;
-	      if (!ptt || !protection_enabled) {
+	      if (!ptt || (!protection_enabled && !autoband)) {
 	          // PTT released / disabled / alarmed before a band was locked — abandon the
 	          // pending measurement so the next key-up starts a clean search.
-	          // Protection switched off mid-search: drop the band check too (the relay
-	          // then closes) without touching the LPF.
+	          // Manual band with protection switched off mid-search: drop the wrong-band
+	          // check (the relay then closes) without touching the LPF. With autoband the
+	          // search is NEVER dropped for protection being off: the LPF must follow the
+	          // exciter regardless (keying a kW into the wrong filter kills the transistor).
 	          getfreq_done(seq);
 	      } else {
 	          // Non-blocking, no IRQ masking: consumes the 100 us HF_IN counts the protection
@@ -365,7 +369,15 @@ int main(void)
 	          uint32_t freq = 0;
 	          freq_status_t st = getFrequencyBand(seq, &freq);
 
-	          if (st == FREQ_LOCKED) {
+	          if (st == FREQ_LOCKED &&
+	              !band_enabled(band_from_string(get_band_from_frequency(freq)))) {
+	              // In a ham band, but one disabled in band_mask (no LPF fitted / not
+	              // wanted): neither select it nor close the relay. Any mode, protection
+	              // on or off — this is a hardware constraint, not a protection threshold.
+	              trigger_alarm();
+	              strcpy(alert_reason, "band_off");
+	              getfreq_done(seq);
+	          } else if (st == FREQ_LOCKED) {
 	              if (autoband) {
 	                  // Known-valid band: select it and drive the LPF BCD lines, then
 	                  // release the relay gate.
@@ -484,9 +496,11 @@ int main(void)
 	          if (auto_pwm_pump && pwm_pump != 100) { pwm_pump = 100; PWM_SetPumpDuty(100); }
 	          if (auto_pwm_fan && pwm_cooler != 100) { pwm_cooler = 100; PWM_SetFanDuty(100); }
 	          // Same gating as the other protections (off during calibration). !alarm so
-	          // another reason is not overwritten; if the sensor is still dead after a
-	          // reset, this re-trips on the next iteration.
-	          if (protection_enabled && startup_complete && !alarm) {
+	          // another reason is not overwritten. Only while the amp is enabled (like the
+	          // over-temperature checks): a disabled amp cannot transmit, and alarming then
+	          // would re-trip right after every reset and lock the operator out of the
+	          // settings. Enabling with the sensor still dead trips at once.
+	          if (protection_enabled && startup_complete && enabled && !alarm) {
 	              trigger_alarm();
 	              strcpy(alert_reason, plate_stale ? "plate_sensor" : "water_sensor");
 	          }
