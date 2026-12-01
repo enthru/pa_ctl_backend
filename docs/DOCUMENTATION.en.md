@@ -571,7 +571,11 @@ undecided), frequency.
   resolution.
 - Non-blocking driver; bit timing from TIM9 / TIM12 interrupts. Each sensor delivers a reading
   about every 1.8 s (conversion request and read on alternate ~1.1 Hz ticks).
-- A reading is accepted only with a good CRC and no bus error.
+- A reading is accepted only with a good CRC and no bus error, and only if the config byte
+  has bits 0..4 set (always so on a DS18B20). A DQ line shorted to GND passes reset as
+  "presence" and reads all zeros with a valid CRC — that would decode as 0.00 °C, keep the
+  15 s liveness check satisfied and blind the over-temperature alarm; now it is rejected and
+  the `plate_sensor` / `water_sensor` alarm fires.
 - Values of exactly **0.00 °C** and **85.00 °C** need 3 consecutive reads: 85.00 is the
   power-on value a sensor returns *with a valid CRC* after being reset mid-cycle. A real 85 °C
   trips the over-temperature alarm long before.

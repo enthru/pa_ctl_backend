@@ -233,6 +233,15 @@ int16_t ds18b20_read_c(ds18b20_t *handle)
       break;
     }
 
+    /* Plausibility: config register bits 0..4 always read 1 on a DS18B20. A DQ line
+       shorted to GND passes reset (low = "presence") and reads all-zero bytes, whose
+       CRC8 is also 0 — without this it decodes as a valid 0.00 C, keeps the liveness
+       timer fed and blinds the over-temperature protection. */
+    if ((r_data[4] & 0x1F) != 0x1F)
+    {
+      break;
+    }
+
     /* Read Raw data */
     raw = (uint16_t) (r_data[0] | (r_data[1] << 8));
 
